@@ -4670,6 +4670,11 @@ end
         end
 
         EquipDragonstorm = function()
+            -- Auto Enchant is using another gun (loaded from the inventory to roll it): LoadItem Dragonstorm would destroy that gun's Tool.
+            -- Checked here too and not only in AutoGunAttackOnce, so no caller can load Dragonstorm during the enchant
+            if getgenv().EnchantPausesGun then
+                return false
+            end
             local V61 = Fn28()
             if V61 and V61.Name == "Dragonstorm" then
                 return true
@@ -4693,6 +4698,9 @@ end
             end)
 
             if not Dragonstorm then
+                if getgenv().EnchantPausesGun then
+                    return false
+                end
                 V13(function()
                     game:GetService("ReplicatedStorage"):WaitForChild("Remotes"):WaitForChild("CommF_"):InvokeServer(unpack({ "LoadItem", "Dragonstorm" }))
                 end)
@@ -4713,7 +4721,7 @@ end
             end
             -- equiptool() skips while Humanoid.Sit; Dragonstorm has to equip seated (boat search / 10km return), the _seated unlock at the top makes it stick
             local DragonstormTool = LocalPlayer2.Backpack:FindFirstChild("Dragonstorm")
-            if DragonstormTool then
+            if DragonstormTool and not getgenv().EnchantPausesGun then
                 LocalPlayer2.Character.Humanoid:EquipTool(DragonstormTool)
             end
             task.wait(0.2)
@@ -4724,6 +4732,10 @@ end
         local ReShootGunEvent = game.ReplicatedStorage.Modules.Net["RE/ShootGunEvent"]
 
         AutoGunAttackOnce = function()
+            -- Auto Enchant is rolling a weapon: equipping Dragonstorm now would swap it out every frame
+            if getgenv().EnchantPausesGun then
+                return
+            end
             V13(function()
                 if not EquipDragonstorm() then
                     return
@@ -7465,6 +7477,72 @@ end
             return nil
         end
 
+        -- Every Tool of that WeaponType in the Backpack/Character, sorted by name so the order doesn't depend on where a tool is right now
+        -- (equipping a weapon moves it from the Backpack to the Character, which used to change which one counted as "the first")
+        local function GetWeapons(weaponType)
+            local list = {}
+            for _, container in ipairs({ LocalPlayer2.Backpack, LocalPlayer2.Character }) do
+                for _, item in ipairs(container and container:GetChildren() or {}) do
+                    if item:IsA("Tool") and item:GetAttribute("WeaponType") == weaponType then
+                        list[#list + 1] = item
+                    end
+                end
+            end
+            table.sort(list, function(a, b)
+                return a.Name < b.Name
+            end)
+            return list
+        end
+
+        -- Every owned weapon of that WeaponType in the inventory, stored ones too: { [name] = what LoadItem takes (NetworkedUID, or the name for items without one) }.
+        -- ItemReplicationService + ItemConfig StorageKey = the Tool's name, Display.Category is "Sword" / "Gun".
+        -- Read in its own thread: done in the UI thread it took that thread's capabilities away and the next Fluent call failed ("lacking capability Plugin")
+        local function InventoryWeapons(weaponType)
+            local list, done = {}, false
+            task.spawn(function()
+                pcall(function()
+                    local Replication = require(game:GetService("ReplicatedStorage"):WaitForChild("ItemReplicationService"))
+                    local Items = require(game:GetService("ReplicatedStorage"):WaitForChild("ItemConfig"))
+                    for _, item in Replication:GetItems(Replication.KEYS.QUANTITY) do
+                        if item.Value and item.Value > 0 then
+                            local ok, config = pcall(function()
+                                return Items.match(item.ItemId):unwrap()
+                            end)
+                            local name = ok and config and config.Index and config.Index.StorageKey
+                            if name and config.Display and config.Display.Category == weaponType then
+                                list[name] = item.NetworkedUID or name
+                            end
+                        end
+                    end
+                end)
+                done = true
+            end)
+            while not done do
+                task.wait()
+            end
+            return list
+        end
+
+        -- The gun picked in "Gun To Enchant" ("Auto" = the first one BY NAME, always the same one).
+        -- A picked weapon that isn't owned right now returns nil + its name (never falls back to another weapon)
+        local WeaponKeys = { Gun = "Auto Enchant Gun Weapon" }
+
+        local function GetPickedWeapon(weaponType)
+            if not WeaponKeys[weaponType] then
+                return GetWeapon(weaponType)
+            end
+            local name = Config[WeaponKeys[weaponType]]
+            if not name or name == "Auto" then
+                return GetWeapons(weaponType)[1]
+            end
+            for _, tool in ipairs(GetWeapons(weaponType)) do
+                if tool.Name == name then
+                    return tool
+                end
+            end
+            return nil, name
+        end
+
         --// Enchant info
         -- "Check" is what the game's enchant UI calls when it opens.
         -- Returns { Rarity, Upgrades, Modifiers = { [id] = { Name, Level, MaxLevel?, Description, Curse?, Blessing?, Unique? } }, Scrolls = { [name] = { owned, rarity, requiredGrade } } }
@@ -7858,11 +7936,14 @@ end
 
         local function RefreshDisplay()
             for _, weaponType in ipairs(WeaponOrder) do
-                local tool = GetWeapon(weaponType)
+                local tool, missingName = GetPickedWeapon(weaponType)
                 local info = tool and GetEnchantInfo(tool)
                 if info then
                     ShowWeapon(weaponType, ("%s | Grade %s\n%s"):format(tool.Name, tostring(info.Upgrades), FormatModifiers(info.Modifiers)), tool, info.Modifiers)
                     ShowScrolls(info.Scrolls)
+                elseif missingName then
+                    local stored = InventoryWeapons(weaponType)[missingName] ~= nil
+                    ShowWeapon(weaponType, ("%s | %s"):format(missingName, stored and "in the inventory, read when it gets loaded to enchant" or "not owned"))
                 else
                     ShowWeapon(weaponType, tool and "Check failed" or ("No %s in Backpack/Character"):format(weaponType))
                 end
@@ -7882,15 +7963,53 @@ end
         -- Returns "roll" (can roll now), "done" (target reached), "noscroll" (no scroll of the selected type),
         -- "skip" (can't roll this weapon) or "stop" (server call failed), and for "roll" also tool, info, rules, scrollName, owned
         local function EvaluateWeapon(weaponType)
-            local tool = GetWeapon(weaponType)
-            if not tool then
-                SetStatus(weaponType, "not in Backpack/Character")
-                return "skip"
+            -- what is loaded of that type right now, for the logs ("Dragonstorm" = it got loaded over the picked gun)
+            local function Loaded()
+                local names = {}
+                for _, item in ipairs(GetWeapons(weaponType)) do
+                    names[#names + 1] = item.Name
+                end
+                return #names > 0 and table.concat(names, ", ") or "nothing"
             end
 
-            local info, err = GetEnchantInfo(tool)
+            -- A Tool destroyed while it's read ("in ?", another gun loaded over it) is found / loaded again, 3 tries
+            local tool, info, err
+            for _ = 1, 3 do
+                local missingName
+                tool, missingName = GetPickedWeapon(weaponType)
+                -- the picked weapon is stored in the inventory: LoadItem puts it in the Backpack (it replaces the one loaded now, like the game's inventory)
+                local loadArg = not tool and missingName and InventoryWeapons(weaponType)[missingName]
+                if loadArg then
+                    SetStatus(weaponType, ("loading %s from the inventory"):format(missingName))
+                    pcall(function()
+                        game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", loadArg)
+                    end)
+                    for _ = 1, 10 do
+                        tool = GetPickedWeapon(weaponType)
+                        if tool then
+                            break
+                        end
+                        task.wait(0.3)
+                    end
+                end
+                if not tool then
+                    if loadArg then
+                        SetStatus(weaponType, ("couldn't load %s from the inventory (loaded: %s)"):format(missingName, Loaded()))
+                    else
+                        SetStatus(weaponType, missingName and ("%s not in the inventory"):format(missingName) or "not in Backpack/Character")
+                    end
+                    return "skip"
+                end
+
+                info, err = GetEnchantInfo(tool)
+                if info or tool.Parent then
+                    break
+                end
+                print(("[AutoEnchant] %s got replaced while reading it (loaded: %s), getting it again"):format(tool.Name, Loaded()))
+                task.wait(0.5)
+            end
             if not info then
-                SetStatus(weaponType, ("Check failed (%s | %s in %s), not rolling"):format(err, tool.Name, tool.Parent and tool.Parent.Name or "?"))
+                SetStatus(weaponType, ("Check failed (%s | %s in %s, loaded: %s), not rolling"):format(err, tool.Name, tool.Parent and tool.Parent.Name or "?", Loaded()))
                 return "stop"
             end
             ShowWeapon(weaponType, ("%s | Grade %s\n%s"):format(tool.Name, tostring(info.Upgrades), FormatModifiers(info.Modifiers)), tool, info.Modifiers)
@@ -7926,10 +8045,31 @@ end
             return "roll", tool, info, rules, scrollName, owned
         end
 
+        -- Puts the weapon in the hands (Humanoid:EquipTool, same as the hotbar). The Enchant call itself works from the Backpack too,
+        -- so a weapon that doesn't stay equipped is only logged and the roll goes on
+        local function EquipForEnchant(tool)
+            local character = LocalPlayer2.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            if not humanoid then
+                return
+            end
+            for _ = 1, 3 do
+                if tool.Parent == character then
+                    return
+                end
+                pcall(humanoid.EquipTool, humanoid, tool)
+                task.wait(0.3)
+            end
+            if tool.Parent ~= character then
+                print(("[AutoEnchant] couldn't equip %s (it is in %s), rolling anyway"):format(tool.Name, tool.Parent and tool.Parent.Name or "?"))
+            end
+        end
+
         -- Returns EvaluateWeapon's verdict once it stops being "roll" (or "done" on a hit), or "off" (toggled off)
         local function RollWeapon(weaponType)
             local rolls = 0
             local failures = 0
+            local replaced = 0
             while true do
                 if rolls > 0 or failures > 0 then
                     task.wait(tonumber(Config["Auto Enchant Roll Delay"]) or 5)
@@ -7945,6 +8085,16 @@ end
 
                 if not IsActive() then
                     return "off"
+                end
+
+                if weaponType == "Gun" then
+                    EquipForEnchant(tool)
+                    -- the Tool got destroyed after the equip (another gun loaded over it): the next turn finds / loads it again, twice at most
+                    if not tool.Parent and replaced < 2 then
+                        replaced += 1
+                        print(("[AutoEnchant] %s got replaced right before the roll, getting it again"):format(tool.Name))
+                        continue
+                    end
                 end
 
                 SetStatus(weaponType, ("rolling #%d (%s left: %d)"):format(Rolls.Get(tool.Name) + 1, scrollName, owned))
@@ -8013,11 +8163,24 @@ end
             local order = GetOrder()
             ShowNotSelected(order)
 
-            for _, weaponType in ipairs(order) do
-                local status = RollWeapon(weaponType)
-                if status == "stop" or status == "off" then
-                    return
+            -- Dragonstorm's auto equip (AutoGunAttackOnce) puts Dragonstorm back in the hands every frame, so it is paused
+            -- for the whole pass; once the scrolls are used up (or the targets are reached) Dragonstorm is equipped again
+            getgenv().EnchantPausesGun = true
+            local ok, err = pcall(function()
+                for _, weaponType in ipairs(order) do
+                    local status = RollWeapon(weaponType)
+                    if status == "stop" or status == "off" then
+                        return
+                    end
                 end
+            end)
+            getgenv().EnchantPausesGun = false
+
+            if Config["Auto Dragon Storm(Risk)"] then
+                pcall(EquipDragonstorm)
+            end
+            if not ok then
+                error(err, 0)
             end
         end
 
@@ -8063,12 +8226,18 @@ end
 
             if not IsActive() then
                 EnchantState.Phase = nil
+                getgenv().EnchantPausesGun = false
                 return false
             end
+
+            -- Dragonstorm's auto equip stays paused for the whole visit (Check at Tiki, tween, rolls): it would LoadItem Dragonstorm
+            -- right back over a gun loaded from the inventory to be enchanted (only one gun can be loaded)
+            getgenv().EnchantPausesGun = true
 
             if EnchantState.Phase == "Check" then
                 if tick() - EnchantState.ArrivedAt > CheckWindow then
                     EnchantState.Phase = nil
+                    getgenv().EnchantPausesGun = false
                     SetStatus("Info", "no scroll showed up, staying with the boat")
                     return false
                 end
@@ -8084,6 +8253,7 @@ end
                 local need = NeedsEnchant()
                 if need == "no" then
                     EnchantState.Phase = nil
+                    getgenv().EnchantPausesGun = false
                     SetStatus("Info", "delivered at Tiki, nothing to roll, staying with the boat")
                     return false
                 elseif need == "noscroll" then
@@ -8294,6 +8464,68 @@ end
             end,
         })
 
+        --// Gun to enchant
+        -- WeaponLists = the dropdowns that list owned weapons, refreshed by the Refresh button
+        local WeaponLists = {}
+
+        -- Names of the owned weapons of those types; keep = a saved name that isn't owned right now stays selectable,
+        -- stored = also the ones stored in the inventory (EvaluateWeapon loads them)
+        local function OwnedWeaponNames(weaponTypes, keep, stored)
+            local names, seen = {}, {}
+            for _, weaponType in ipairs(weaponTypes) do
+                for _, tool in ipairs(GetWeapons(weaponType)) do
+                    if not seen[tool.Name] then
+                        seen[tool.Name] = true
+                        names[#names + 1] = tool.Name
+                    end
+                end
+                if stored then
+                    for name in pairs(InventoryWeapons(weaponType)) do
+                        if not seen[name] then
+                            seen[name] = true
+                            names[#names + 1] = name
+                        end
+                    end
+                end
+            end
+            table.sort(names)
+            if keep and keep ~= "Auto" and not seen[keep] then
+                names[#names + 1] = keep
+            end
+            return names
+        end
+
+        local function RefreshWeaponLists()
+            for _, entry in ipairs(WeaponLists) do
+                local keep = Config[entry.Key]
+                local values = OwnedWeaponNames(entry.Types, keep, true)
+                table.insert(values, 1, "Auto")
+                entry.Dropdown:SetValues(values)
+                entry.Dropdown:SetValue(keep or "Auto")
+            end
+        end
+
+        local EnchantWeaponSection = EnchantTab:AddSection("Weapon To Enchant")
+
+        do
+            local key = WeaponKeys.Gun
+            local values = OwnedWeaponNames({ "Gun" }, Config[key], true)
+            table.insert(values, 1, "Auto")
+            local dropdown = EnchantWeaponSection:AddDropdown(key, {
+                Title = "Gun To Enchant",
+                Description = "Every one you own, stored ones too (loaded from the inventory before the roll). Auto = the first one in the Backpack",
+                Values = values,
+                Multi = false,
+                Default = Config[key] or "Auto",
+                Callback = function(Arg)
+                    if Arg then
+                        SaveSettings(key, Arg)
+                    end
+                end,
+            })
+            WeaponLists[#WeaponLists + 1] = { Dropdown = dropdown, Types = { "Gun" }, Key = key }
+        end
+
         local EnchantCurrentSection = EnchantTab:AddSection("Current Enchants")
 
         EnchantUI.Scrolls = EnchantCurrentSection:AddParagraph({ Title = "Scrolls", Content = "..." })
@@ -8302,9 +8534,12 @@ end
 
         EnchantCurrentSection:AddButton({
             Title = Translate("Refresh"),
-            Description = "Re-read both weapons' enchants",
+            Description = "Re-read both weapons' enchants and the gun list",
             Callback = function()
-                task.spawn(RefreshDisplay)
+                task.spawn(function()
+                    RefreshDisplay()
+                    RefreshWeaponLists()
+                end)
             end,
         })
 
@@ -8449,7 +8684,10 @@ end
             end,
         })
 
-        task.spawn(RefreshDisplay)
+        task.spawn(function()
+            RefreshDisplay()
+            RefreshWeaponLists()
+        end)
     end
 
     -- Camera always at the max zoom distance the game allows + Invisicam (goes through walls)
