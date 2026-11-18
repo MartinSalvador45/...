@@ -2628,6 +2628,7 @@ setreadonly(MT, true)]])()
         TabEnchant = Window:AddTab({ Title = "Tab Auto Enchant", Icon = "" }),
         TabSwordRules = Window:AddTab({ Title = "Tab Sword Rules", Icon = "" }),
         TabGunRules = Window:AddTab({ Title = "Tab Gun Rules", Icon = "" }),
+        TabRodRules = Window:AddTab({ Title = "Tab Rod Rules", Icon = "" }),
         WebhookTab = Window:AddTab({ Title = Translate("Tab Webhook"), Icon = "" }),
     }
 
@@ -2698,7 +2699,10 @@ setreadonly(MT, true)]])()
                 Flag2 = false
             end
 
-            if (Arg2 - Arg).Magnitude <= 3 and not Arg3 and not Flag2 and not ReadyToDodge then
+            -- FrozenHeart = Leviathan already dead: come down even at low HP so the heart isn't missed
+            local Panic = Flag2 and Config["Panic Mode"] ~= false and not workspace.Map:FindFirstChild("FrozenHeart")
+
+            if (Arg2 - Arg).Magnitude <= 3 and not Arg3 and not Panic and not ReadyToDodge then
                 getgenv().noclip = true
 
                 if getgenv().Tween then
@@ -2719,7 +2723,7 @@ setreadonly(MT, true)]])()
                             Cframe = CFrame.new(0, 150, 0)
                         end
 
-                        if Flag2 then
+                        if Panic then
                             local FrozenDimension = game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension")
 
                             if not FrozenDimension then
@@ -3116,6 +3120,19 @@ setreadonly(MT, true)]])()
                         end
                     end
 
+                    -- Recipes from the live RF/Craft "Check" (Beast Hunter NPC)
+                    if Config["Auto Craft Leviathan Shield"] and not CheckCountItem("Leviathan Shield", 1) and CheckCountItem("Fool's Gold", 20) and CheckCountItem("Mirror Fractal", 1) and CheckCountItem("Leviathan Scale", 30) and CheckCountItem("Electric Wing", 10) then
+                        game:GetService("ReplicatedStorage").Modules.Net:FindFirstChild("RF/Craft"):InvokeServer("Craft", "LeviathanShield", 1, {})
+                    end
+
+                    if Config["Auto Craft Beast Hunter"] and CheckCountItem("Fool's Gold", 30) and CheckCountItem("Leviathan Scale", 20) and CheckCountItem("Shark Tooth", 6) and CheckCountItem("Mutant Tooth", 2) and CheckCountItem("Electric Wing", 6) then
+                        local Unlocks = game.ReplicatedStorage.Remotes.CommF_:InvokeServer("GetUnlockables", "BoatDealer")
+
+                        if type(Unlocks) == "table" and not Unlocks.BeastHunter then
+                            game:GetService("ReplicatedStorage").Modules.Net:FindFirstChild("RF/Craft"):InvokeServer("Craft", "LeviathanBoat", 1, {})
+                        end
+                    end
+
                     if Config["Random Devil Fruit"] then
                         if not game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("SpinnerWindow") or not game:GetService("Players").LocalPlayer.PlayerGui:FindFirstChild("SpinnerWindow").Enabled then
                             Fn26()
@@ -3270,6 +3287,30 @@ setreadonly(MT, true)]])()
         Default = Config["Auto Craft Scroll"] or false,
         Callback = function(Arg)
             SaveSettings("Auto Craft Scroll", Arg)
+        end,
+    })
+
+    Tbl8.TabHunt:AddToggle("Auto Craft Leviathan Shield", {
+        Title = Translate("Craft Leviathan Shield"),
+        Default = Config["Auto Craft Leviathan Shield"] == true,
+        Callback = function(Arg)
+            SaveSettings("Auto Craft Leviathan Shield", Arg)
+        end,
+    })
+
+    Tbl8.TabHunt:AddToggle("Auto Craft Beast Hunter", {
+        Title = Translate("Craft Beast Hunter"),
+        Default = Config["Auto Craft Beast Hunter"] == true,
+        Callback = function(Arg)
+            SaveSettings("Auto Craft Beast Hunter", Arg)
+        end,
+    })
+
+    Tbl8.TabHunt:AddToggle("Panic Mode", {
+        Title = Translate("Panic Mode"),
+        Default = Config["Panic Mode"] ~= false,
+        Callback = function(Arg)
+            SaveSettings("Panic Mode", Arg)
         end,
     })
 
@@ -6123,6 +6164,11 @@ end
                     if Config["Account Buy Boat"] then
                         local OldBoat = checkboat()
 
+                        -- A sea event pulled the owner away from Tiki before the rebuy: keep the working boat instead of resetting (the reset also made the alts reset)
+                        if OldBoat and getgenv().RebuyBoat and LocalPlayer2:GetAttribute("CurrentLocation") ~= "Tiki Outpost" and LocalPlayer2:DistanceFromCharacter(Vector3.new(-16927.451, 9.086, 433.864)) > 1000 then
+                            getgenv().RebuyBoat = false
+                        end
+
                         -- RebuyBoat: heart delivered at Tiki (+ enchants done), buy it again same as when there's no boat
                         if not OldBoat or getgenv().RebuyBoat then
                             SaveSettings("BoatStatus", "Buying")
@@ -7404,10 +7450,10 @@ end
         -- The server answers "Enchant" with false and no reason when it refuses a roll: try again (after the Roll Delay, with a fresh Check) this many times in a row
         local MaxEnchantFailures = 3
 
-        local WeaponOrder = { "Sword", "Gun" }
-        local StatusOrder = { "Sword", "Gun", "Info" }
-        local RuleKeys = { Sword = "Auto Enchant Sword Rules", Gun = "Auto Enchant Gun Rules" }
-        local RuleTabs = { Sword = Tbl8.TabSwordRules, Gun = Tbl8.TabGunRules }
+        local WeaponOrder = { "Sword", "Gun", "Rod" }
+        local StatusOrder = { "Sword", "Gun", "Rod", "Info" }
+        local RuleKeys = { Sword = "Auto Enchant Sword Rules", Gun = "Auto Enchant Gun Rules", Rod = "Auto Enchant Rod Rules" }
+        local RuleTabs = { Sword = Tbl8.TabSwordRules, Gun = Tbl8.TabGunRules, Rod = Tbl8.TabRodRules }
 
         -- Which weapons get rolled and in what order. The first one uses the scrolls first,
         -- the second starts once the first has its target (or can't be rolled).
@@ -7453,6 +7499,25 @@ end
             end
         end
 
+        -- Fishing rod enchants, own rule tab: leveled ones + Blessings/Curses from the wiki (Update 27), skills = live JobToolsInfo names
+        local RodEnchants = { MustHave = {}, Names = {}, List = {
+            { Name = "Blessing of an Angler's Treasure" }, { Name = "Blessing of Bait Efficiency" },
+            { Name = "Curse of the Leviathan" }, { Name = "Curse of the Whale" }, { Name = "Curse of the Terrorshark" },
+
+            { Name = "Reel Boost" }, { Name = "Instant Reaction" }, { Name = "Lucky Cast" }, { Name = "Calming Technique" },
+            { Name = "Conserve Bait" }, { Name = "Fishing Rod Protector" },
+
+            { Name = "Baitless Catch", Max = 3 }, { Name = "Experience Sharing", Max = 5 }, { Name = "Fish Scanner", Max = 5 },
+            { Name = "Resilient Fishing Rod", Max = 4 }, { Name = "Tasty Bait", Max = 3 },
+        } }
+        for _, enchant in ipairs(RodEnchants.List) do
+            RodEnchants.Names[#RodEnchants.Names + 1] = enchant.Name
+            MaxLevels[enchant.Name] = enchant.Max
+            for level = 1, enchant.Max or 1 do
+                RodEnchants.MustHave[#RodEnchants.MustHave + 1] = enchant.Max and ("%s %d"):format(enchant.Name, level) or enchant.Name
+            end
+        end
+
         -- Phase: nil (normal hunt) | "Check" (just delivered at Tiki) | "Go" (tween to EnchantSpot and roll)
         local EnchantState = { Status = {}, HeartHarpooned = false, HeartGoneAt = nil, Phase = nil, ArrivedAt = 0, NextCheck = 0 }
         local EnchantUI = {}
@@ -7469,7 +7534,7 @@ end
             for _, container in ipairs({ LocalPlayer2.Backpack, LocalPlayer2.Character }) do
                 for _, item in ipairs(container:GetChildren()) do
                     -- IsA("Tool"): an equipped weapon also leaves a visual Model "EquippedWeapon" in the Character with the same WeaponType, the server asserts on it
-                    if item:IsA("Tool") and item:GetAttribute("WeaponType") == weaponType then
+                    if item:IsA("Tool") and (item:GetAttribute("WeaponType") == weaponType or weaponType == "Rod" and item:GetAttribute("InventoryCategory") == "Rod") then
                         return item
                     end
                 end
@@ -7483,7 +7548,7 @@ end
             local list = {}
             for _, container in ipairs({ LocalPlayer2.Backpack, LocalPlayer2.Character }) do
                 for _, item in ipairs(container and container:GetChildren() or {}) do
-                    if item:IsA("Tool") and item:GetAttribute("WeaponType") == weaponType then
+                    if item:IsA("Tool") and (item:GetAttribute("WeaponType") == weaponType or weaponType == "Rod" and item:GetAttribute("InventoryCategory") == "Rod") then
                         list[#list + 1] = item
                     end
                 end
@@ -7956,7 +8021,11 @@ end
         end
 
         local function GetOrder()
-            return EnchantModes[Config["Auto Enchant Weapons"]] or EnchantModes[EnchantModeNames[1]]
+            local order = table.clone(EnchantModes[Config["Auto Enchant Weapons"]] or EnchantModes[EnchantModeNames[1]])
+            if Config["Auto Enchant Rod"] == true then
+                order[#order + 1] = "Rod"
+            end
+            return order
         end
 
         -- Fresh read of one weapon, never roll on unknown state.
@@ -8036,8 +8105,8 @@ end
                 return "noscroll"
             end
 
-            -- Same lock as the game UI: scroll above the weapon's grade breaks it
-            if (tonumber(info.Upgrades) or 0) < (tonumber(scroll[3]) or 0) then
+            -- Same lock as the game UI: scroll above the weapon's grade breaks it (rods don't care about their grade)
+            if weaponType ~= "Rod" and (tonumber(info.Upgrades) or 0) < (tonumber(scroll[3]) or 0) then
                 SetStatus(weaponType, ("grade too low for %s"):format(scrollName))
                 return "skip"
             end
@@ -8440,6 +8509,16 @@ end
             end,
         })
 
+        EnchantConfigSection:AddToggle("Auto Enchant Rod", {
+            Title = Translate("Enchant Rod"),
+            Description = "The rod you have loaded, after the weapons. Rules in Tab Rod Rules",
+            Default = Config["Auto Enchant Rod"] == true,
+            Callback = function(Arg)
+                SaveSettings("Auto Enchant Rod", Arg)
+                Overlay.Render()
+            end,
+        })
+
         EnchantConfigSection:AddDropdown("Auto Enchant Scroll", {
             Title = Translate("Scroll"),
             Values = { "Legendary", "Mythical" },
@@ -8531,6 +8610,7 @@ end
         EnchantUI.Scrolls = EnchantCurrentSection:AddParagraph({ Title = "Scrolls", Content = "..." })
         EnchantUI.Sword = EnchantCurrentSection:AddParagraph({ Title = "Sword", Content = "..." })
         EnchantUI.Gun = EnchantCurrentSection:AddParagraph({ Title = "Gun", Content = "..." })
+        EnchantUI.Rod = EnchantCurrentSection:AddParagraph({ Title = "Rod", Content = "..." })
 
         EnchantCurrentSection:AddButton({
             Title = Translate("Refresh"),
@@ -8572,7 +8652,7 @@ end
             local mustHave = newSection:AddDropdown("Auto Enchant " .. weaponType .. " Must Have", {
                 Title = "Must Have",
                 Description = "All picked must be on the weapon. Level = minimum (Natural 3 = Natural 3 or higher)",
-                Values = MustHaveValues,
+                Values = weaponType == "Rod" and RodEnchants.MustHave or MustHaveValues,
                 Multi = true,
                 Default = {},
             })
@@ -8580,7 +8660,7 @@ end
             local mustNot = newSection:AddDropdown("Auto Enchant " .. weaponType .. " Must Not", {
                 Title = "Must NOT Have",
                 Description = "Rule fails if the weapon has any of these",
-                Values = EnchantNames,
+                Values = weaponType == "Rod" and RodEnchants.Names or EnchantNames,
                 Multi = true,
                 Default = {},
             })
@@ -8595,34 +8675,36 @@ end
                 end,
             })
 
-            local dmgSection = tab:AddSection("New Dmg % Rule")
+            if weaponType ~= "Rod" then
+                local dmgSection = tab:AddSection("New Dmg % Rule")
 
-            local dmgMin = dmgSection:AddSlider("Auto Enchant " .. weaponType .. " Dmg Rule Min", {
-                Title = "Min Dmg %",
-                Description = "This damage % or more.",
-                Default = 25,
-                Min = 1,
-                Max = 40,
-                Rounding = 0,
-            })
+                local dmgMin = dmgSection:AddSlider("Auto Enchant " .. weaponType .. " Dmg Rule Min", {
+                    Title = "Min Dmg %",
+                    Description = "This damage % or more.",
+                    Default = 25,
+                    Min = 1,
+                    Max = 40,
+                    Rounding = 0,
+                })
 
-            local dmgTypes = dmgSection:AddDropdown("Auto Enchant " .. weaponType .. " Dmg Rule Types", {
-                Title = "Dmg Types",
-                Description = "Natural/Elemental/Beast/Sharp. Several picked = valid when ANY of them reaches the Min Dmg %",
-                Values = Dmg.TypeNames,
-                Multi = true,
-                Default = {},
-            })
+                local dmgTypes = dmgSection:AddDropdown("Auto Enchant " .. weaponType .. " Dmg Rule Types", {
+                    Title = "Dmg Types",
+                    Description = "Natural/Elemental/Beast/Sharp. Several picked = valid when ANY of them reaches the Min Dmg %",
+                    Values = Dmg.TypeNames,
+                    Multi = true,
+                    Default = {},
+                })
 
-            dmgSection:AddButton({
-                Title = "Add Dmg % Rule",
-                Description = "",
-                Callback = function()
-                    if AddRule(BuildDmgRuleText(dmgMin.Value, dmgTypes.Value or {})) then
-                        dmgTypes:SetValue({})
-                    end
-                end,
-            })
+                dmgSection:AddButton({
+                    Title = "Add Dmg % Rule",
+                    Description = "",
+                    Callback = function()
+                        if AddRule(BuildDmgRuleText(dmgMin.Value, dmgTypes.Value or {})) then
+                            dmgTypes:SetValue({})
+                        end
+                    end,
+                })
+            end
 
             local removeSection = tab:AddSection("Remove Rule")
 
