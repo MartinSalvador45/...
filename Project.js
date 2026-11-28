@@ -2361,6 +2361,42 @@ do
             return tonumber(Config["Boat Hunt Y"]) or 175
         end
 
+        -- near the seat but not sitting for 3s = seat underwater: cuackerhub Bring Boat (seat onto the player)
+        Tbl7.SeatStuck = function(Boat, Seat)
+            local Hrp = LocalPlayer2.Character and LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
+            if not Boat or not Seat or not Hrp or (Hrp.Position - Seat.Position).Magnitude > 8 then
+                Tbl7.SeatNearAt = nil
+                return false
+            end
+            Tbl7.SeatNearAt = Tbl7.SeatNearAt or tick()
+            if tick() - Tbl7.SeatNearAt < 3 then
+                return false
+            end
+            Tbl7.SeatNearAt = nil
+            V13(function()
+                Boat:PivotTo(Boat:GetPivot() + (Hrp.Position - Seat.Position))
+                Seat.AssemblyLinearVelocity = Vector3.zero
+                Seat.AssemblyAngularVelocity = Vector3.zero
+                Seat:Sit(LocalPlayer2.Character.Humanoid)
+            end)
+            return true
+        end
+
+        Tbl7.LiftSunkBoat = function(Boat)
+            if not Boat or not Boat:FindFirstChild("VehicleSeat") then
+                return
+            end
+            local Y = Tbl7.BoatY()
+            for _, V61 in V17(Boat:GetDescendants()) do
+                if V61:IsA("Seat") and V61.Position.Y < Y - 15 then
+                    local P = Boat.VehicleSeat.Position
+                    Boat.VehicleSeat.CFrame = CFrame.new(P.X, Y, P.Z)
+                    Boat.VehicleSeat.AssemblyLinearVelocity = Vector3.zero
+                    return
+                end
+            end
+        end
+
         -- Reset: keep setting Health to 0 until it has stayed at 0 for 3s and the character has respawned
         Tbl7.ResetCharacter = function()
             local Character = Players.LocalPlayer.Character
@@ -6349,6 +6385,7 @@ end
                                     break
                                 elseif countSeatedPlayers() < 4 then
                                     stopBoatGhost()
+                                    Tbl7.LiftSunkBoat(OldBoat)
                                     local Blue = Tbl7.Colors.Blue
                                     Tbl7.SetStatus("Waiting players (" .. countSeatedPlayers() .. "/4)", Blue)
                                 elseif Flag4 then
@@ -6379,7 +6416,7 @@ end
                         elseif OldBoat and not LocalPlayer2.Character.Humanoid.Sit then
                             SaveSettings("BoatStatus", "HasBoat")
 
-                            if not LocalPlayer2.Character.Humanoid.Sit then
+                            if not LocalPlayer2.Character.Humanoid.Sit and not Tbl7.SeatStuck(OldBoat, OldBoat.VehicleSeat) then
                                 toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, OldBoat.VehicleSeat.Position, OldBoat.VehicleSeat.CFrame)
                             end
                         end
