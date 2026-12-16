@@ -2382,28 +2382,51 @@ do
             return true
         end
 
-        Tbl7.LiftSunkBoat = function(Boat)
-            if not Boat or not Boat:FindFirstChild("VehicleSeat") then
+        -- Driver seated and waiting: boat tilted or a passenger seat at/under the water -> hold the whole boat level at Y (moveBoatGhost keeps it there
+        -- every frame). Stays held until ReleaseSunkBoat, letting go between ticks would sink the seats again
+        Tbl7.LiftSunkBoat = function(Boat, Y)
+            local Seat = Boat and Boat:FindFirstChild("VehicleSeat")
+            if not Seat then
                 return
             end
-            local Y = Tbl7.BoatY()
-            for _, V61 in V17(Boat:GetDescendants()) do
-                if V61:IsA("Seat") and V61.Position.Y < Y - 15 then
-                    local P = Boat.VehicleSeat.Position
-                    Boat.VehicleSeat.CFrame = CFrame.new(P.X, Y, P.Z)
-                    Boat.VehicleSeat.AssemblyLinearVelocity = Vector3.zero
+
+            if Tbl7.SunkBoat ~= Boat then
+                local Sunk = Seat.CFrame.UpVector.Y < 0.95
+
+                for _, V61 in V17(Boat:GetDescendants()) do
+                    if V61:IsA("Seat") and V61.Position.Y < 20 then
+                        Sunk = true
+                    end
+                end
+
+                if not Sunk then
                     return
                 end
+                Tbl7.SunkBoat = Boat
+            end
+
+            moveBoatGhost(Seat, CFrame.new(Seat.Position.X, Y, Seat.Position.Z), Tbl7.Speed("Speed Boat Find Leviathan"))
+        end
+
+        Tbl7.ReleaseSunkBoat = function()
+            if Tbl7.SunkBoat then
+                Tbl7.SunkBoat = nil
+                stopBoatGhost()
             end
         end
 
-        -- Reset: keep setting Health to 0 until it has stayed at 0 for 3s and the character has respawned
+        -- Force reset: delete the head and keep setting Health to 0 until it has stayed at 0 for 3s and the character has respawned
         Tbl7.ResetCharacter = function()
             local Character = Players.LocalPlayer.Character
             local DeadSince
 
             repeat
                 local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+                local Head = Character and Character:FindFirstChild("Head")
+
+                if Head then
+                    Head:Destroy()
+                end
 
                 if Humanoid and Humanoid.Health > 0 then
                     DeadSince = nil
@@ -3207,6 +3230,112 @@ setreadonly(MT, true)]])()
                             Spinner:Close()
                         end
                     end)
+                end
+            end
+        end)
+
+        task.spawn(function()
+            local ShieldName = "Leviathan Shield"
+            local Warned = {}
+
+            local function Warn(key, text)
+                if not Warned[key] then
+                    Warned[key] = true
+                    print("[LeviShield] " .. text)
+                end
+            end
+
+            local function IsSharkRace()
+                local Data = LocalPlayer2:FindFirstChild("Data")
+                local Race = Data and Data:FindFirstChild("Race")
+                return Race ~= nil and (Race.Value == "Fishman" or Race.Value == "Shark")
+            end
+
+            local function FindShield()
+                local KEYS = ItemReplicationService.KEYS
+                for _, Item in ItemReplicationService:GetItems(KEYS.QUANTITY) do
+                    if Item.Value and Item.Value > 0 then
+                        local Ok, Config2 = V13(function()
+                            return ItemConfig.match(Item.ItemId):unwrap()
+                        end)
+                        if Ok and Config2 and Config2.Index and Config2.Index.StorageKey == ShieldName then
+                            return Item
+                        end
+                    end
+                end
+                return nil
+            end
+
+            local function IsWorn(Item)
+                local Ok, Equipped = V13(function()
+                    return ItemReplicationService:ReadItem(ItemReplicationService.KEYS.IS_EQUIPPED, Item.ItemId, Item.NetworkedUID)
+                end)
+                if Ok and Equipped == true then
+                    return true
+                end
+                local Character = LocalPlayer2.Character
+                if Character then
+                    for _, Child in V17(Character:GetChildren()) do
+                        if Child:IsA("Accessory") and Child.Name:gsub("%s", ""):lower() == "leviathanshield" then
+                            return true
+                        end
+                    end
+                end
+                return false
+            end
+
+            while task.wait(5) and not Lib.Unloaded do
+                if Config["Leviathan Shield Opt-In"] == true and not IsSharkRace() and LocalPlayer2.Character then
+                    V13(function()
+                        local Item = FindShield()
+                        if not Item then
+                            Warn("missing", "no Leviathan Shield in the inventory")
+                            return
+                        end
+                        if not IsWorn(Item) then
+                            print("[LeviShield] not Shark race and the shield isn't worn, equipping it")
+                            local Result = game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("LoadItem", Item.NetworkedUID or ShieldName)
+                            print("[LeviShield] LoadItem returned " .. tostring(Result))
+                        end
+                    end)
+                end
+            end
+        end)
+
+        task.spawn(function()
+            local MinGunLevel = 5
+
+            local function GunLevel()
+                local Data = LocalPlayer2:FindFirstChild("Data")
+                local Stats = Data and Data:FindFirstChild("Stats")
+                local Gun = Stats and Stats:FindFirstChild("Gun")
+                local Level = Gun and Gun:FindFirstChild("Level")
+                return Level and Level.Value or nil
+            end
+
+            while task.wait(5) and not Lib.Unloaded do
+                if Config["Gun Stats Opt-In"] == true and Config["Auto Dragon Storm(Risk)"] then
+                    local Waiting = 5
+                    V13(function()
+                        local Before = GunLevel()
+                        if not Before or Before >= MinGunLevel then
+                            return
+                        end
+                        print(("[GunStats] Dragonstorm aura is on and Gun is %d, moving every stat point to Gun"):format(Before))
+                        local CommF = game:GetService("ReplicatedStorage").Remotes.CommF_
+                        CommF:InvokeServer("BlackbeardReward", "Refund", "1")
+                        CommF:InvokeServer("BlackbeardReward", "Refund", "2")
+                        CommF:InvokeServer("AddPoint", "Gun", 9999)
+                        CommF:InvokeServer("AddPoint", "Melee", 9999)
+                        CommF:InvokeServer("AddPoint", "Defense", 9999)
+                        task.wait(1)
+                        local After = GunLevel() or 0
+                        print(("[GunStats] Gun is now %d"):format(After))
+                        if After < MinGunLevel then
+                            Waiting = 60
+                        end
+                    end)
+                    task.wait(Waiting)
                 end
             end
         end)
@@ -5923,8 +6052,8 @@ end
             end
         end
 
-        -- Alt: all 5 seated but the main's boat hasn't moved 20 studs in 8s -> jump, stay off 3s so the driver sees everyone jump.
-        -- Off while the FrozenHeart exists and within 300 of the Tiki/Hydra route end (boat stops there on purpose).
+        -- Every account (driver too, seated or not): the main's boat hasn't moved 20 studs in 8s -> jump, the ones at the boat stay off 3s.
+        -- Off at Tiki, at the Hydra route end and while the FrozenHeart exists (boat stops there on purpose).
         Tbl7.Stuck = {}
         Tbl7.BoatStuckJump = function()
             local S = Tbl7.Stuck
@@ -5934,19 +6063,23 @@ end
                 return true
             end
 
-            local Boat = checkboatMulti(true)
+            local Boat = Config["Account Buy Boat"] and checkboat() or checkboatMulti(true)
             local Seat = Boat and Boat:FindFirstChild("VehicleSeat")
-            local Humanoid = LocalPlayer2.Character.Humanoid
-            -- followers (boat full) hold too, otherwise they take the freed seats and the driver never sees 0 seated
-            local OnBoat = Humanoid.Sit or not checkboatMulti()
+            local Humanoid = LocalPlayer2.Character:FindFirstChild("Humanoid")
+            local Root = LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
 
-            if not Seat or not OnBoat or workspace.Map:FindFirstChild("FrozenHeart") or CountSeatedMainBoat() < 5 or (Seat.Position - Tbl9[#Tbl9]).Magnitude < 300 or (Seat.Position - Tbl10[#Tbl10]).Magnitude < 300 then
+            if not Seat or not Humanoid or not Root or workspace.Map:FindFirstChild("FrozenHeart") or (Seat.Position - Vector3.new(-16927.451, 9.086, 433.864)).Magnitude < 1000 or (Seat.Position - Tbl9[#Tbl9]).Magnitude < 300 or (Seat.Position - Tbl10[#Tbl10]).Magnitude < 300 then
                 S.Pos = nil
                 return false
             end
 
-            if not S.Pos or (Seat.Position - S.Pos).Magnitude > 20 then
-                S.Pos, S.Time = Seat.Position, tick()
+            -- X/Z only: the boat dropping or being lifted isn't sailing. Not called for 6s (sea event, Leviathan) = start counting again
+            local Pos = Vector3.new(Seat.Position.X, 0, Seat.Position.Z)
+            local Gap = tick() - (S.Last or 0)
+            S.Last = tick()
+
+            if not S.Pos or Gap > 6 or (Pos - S.Pos).Magnitude > 20 then
+                S.Pos, S.Time = Pos, tick()
                 return false
             end
 
@@ -5954,9 +6087,21 @@ end
                 return false
             end
 
-            S.Pos, S.Off = nil, tick() + 3
+            S.Pos = nil
             Humanoid.Sit = false
+            task.wait()
+            Humanoid.Jump = true
             Tbl7.SetStatus("Boat Not Moving, Jumped", Tbl7.Colors.Yellow)
+
+            -- still on the way to the boat: jump without stopping the trip
+            if (Root.Position - Seat.Position).Magnitude > 300 then
+                return false
+            end
+
+            if getgenv().Tween then
+                getgenv().Tween:Cancel()
+            end
+            S.Off = tick() + 3
             return true
         end
 
@@ -6170,9 +6315,11 @@ end
                         elseif (Config["Drive Boat To Tiki"] or Config["Drive Boat To Hydra"]) and countSeatedPlayers() < 4 then
                             -- Heart harpooned: don't sail off until every account is sitting on the boat
                             Tbl7.SetStatus("Waiting 4 Players To Drive (" .. countSeatedPlayers() .. "/4)", Tbl7.Colors.Blue)
+                            Tbl7.LiftSunkBoat(V60, 31)
                             return
                         elseif Config["Drive Boat To Tiki"] then
                             Tbl7.SetStatus("Waiting Go Tiki", Tbl7.Colors.Green)
+                            Tbl7.ReleaseSunkBoat()
                             _G.autoDrive = true
                             getgenv().noclip = false
 
@@ -6184,6 +6331,7 @@ end
                             _G.autoDrive = false
                         elseif Config["Drive Boat To Hydra"] then
                             Tbl7.SetStatus("Waiting Go Hydra", Tbl7.Colors.Green)
+                            Tbl7.ReleaseSunkBoat()
                             _G.autoDrive = true
                             getgenv().noclip = false
 
@@ -6333,6 +6481,8 @@ end
                                 getgenv().RebuyBoat = false
                                 wait(3)
                             end
+                        elseif Tbl7.BoatStuckJump() then
+                            return
                         elseif OldBoat and LocalPlayer2.Character.Humanoid.Sit then
                             SaveSettings("BoatStatus", "HasBoat")
 
@@ -6340,9 +6490,11 @@ end
                                 stopBoatGhost()
                                 local Blue = Tbl7.Colors.Blue
                                 Tbl7.SetStatus("Waiting 4 Players (" .. countSeatedPlayers() .. "/4)", Blue)
+                                Tbl7.LiftSunkBoat(OldBoat, Tbl7.BoatY())
                                 return
                             end
 
+                            Tbl7.SunkBoat = nil
                             stopBoatGhost()
                             SaveSettings("BoatStatus", "Sailing")
                             Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
@@ -6381,11 +6533,13 @@ end
                                     Flag4 = false
                                 end
 
-                                if Tbl7.DriverAllJumped() then
+                                if Tbl7.BoatStuckJump() or Tbl7.DriverAllJumped() then
                                     break
                                 elseif countSeatedPlayers() < 4 then
                                     stopBoatGhost()
-                                    Tbl7.LiftSunkBoat(OldBoat)
+                                    -- already up at Boat Y: always held here, it would drop and sink
+                                    Tbl7.SunkBoat = OldBoat
+                                    Tbl7.LiftSunkBoat(OldBoat, Tbl7.BoatY())
                                     local Blue = Tbl7.Colors.Blue
                                     Tbl7.SetStatus("Waiting players (" .. countSeatedPlayers() .. "/4)", Blue)
                                 elseif Flag4 then
@@ -7575,6 +7729,24 @@ end
         Default = Config["Auto Store Fruit"] or false,
         Callback = function(Arg)
             SaveSettings("Auto Store Fruit", Arg)
+        end,
+    })
+
+    Tbl8.TabDevilFruit:AddToggle("Gun Stats Opt-In", {
+        Title = "Auto Gun Stats",
+        Description = "Auto Dragon Storm(Risk) on and Gun below 5: refunds stats, all points to Gun",
+        Default = Config["Gun Stats Opt-In"] == true,
+        Callback = function(Arg)
+            SaveSettings("Gun Stats Opt-In", Arg)
+        end,
+    })
+
+    Tbl8.TabDevilFruit:AddToggle("Leviathan Shield Opt-In", {
+        Title = "Auto Equip Leviathan Shield",
+        Description = "Wears the Leviathan Shield if your race isn't Shark",
+        Default = Config["Leviathan Shield Opt-In"] == true,
+        Callback = function(Arg)
+            SaveSettings("Leviathan Shield Opt-In", Arg)
         end,
     })
 
