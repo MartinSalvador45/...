@@ -1,4 +1,4 @@
--- W Sonnet 5.5
+-- W Sonnet 5.5 Last Edited: 26/12/26
 
 repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
 
@@ -2344,75 +2344,12 @@ do
         -- Speeds tab: the saved value when it's a number above 0 (an empty or 0 input never reaches the tweens), else the default
         Tbl7.SpeedDefaults = {
             ["Speed Player Tween"] = 150,
-            ["Speed Boat Find Leviathan"] = 350,
-            ["Speed Boat Return"] = 350,
-            ["Speed Boat Summon Leviathan"] = 350,
-            ["Speed Boat Shoot Heart Position"] = 350,
-            ["Input Speed Boat Auto Drive"] = 350,
             ["Speed Follow Main"] = 350,
         }
 
         Tbl7.Speed = function(Key)
             local Value = tonumber(Config[Key])
             return Value and Value > 0 and Value or Tbl7.SpeedDefaults[Key]
-        end
-
-        Tbl7.BoatY = function()
-            return tonumber(Config["Boat Hunt Y"]) or 175
-        end
-
-        -- near the seat but not sitting for 3s = seat underwater: cuackerhub Bring Boat (seat onto the player)
-        Tbl7.SeatStuck = function(Boat, Seat)
-            local Hrp = LocalPlayer2.Character and LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
-            if not Boat or not Seat or not Hrp or (Hrp.Position - Seat.Position).Magnitude > 8 then
-                Tbl7.SeatNearAt = nil
-                return false
-            end
-            Tbl7.SeatNearAt = Tbl7.SeatNearAt or tick()
-            if tick() - Tbl7.SeatNearAt < 3 then
-                return false
-            end
-            Tbl7.SeatNearAt = nil
-            V13(function()
-                Boat:PivotTo(Boat:GetPivot() + (Hrp.Position - Seat.Position))
-                Seat.AssemblyLinearVelocity = Vector3.zero
-                Seat.AssemblyAngularVelocity = Vector3.zero
-                Seat:Sit(LocalPlayer2.Character.Humanoid)
-            end)
-            return true
-        end
-
-        -- Driver seated and waiting: boat tilted or a passenger seat at/under the water -> hold the whole boat level at Y (moveBoatGhost keeps it there
-        -- every frame). Stays held until ReleaseSunkBoat, letting go between ticks would sink the seats again
-        Tbl7.LiftSunkBoat = function(Boat, Y)
-            local Seat = Boat and Boat:FindFirstChild("VehicleSeat")
-            if not Seat then
-                return
-            end
-
-            if Tbl7.SunkBoat ~= Boat then
-                local Sunk = Seat.CFrame.UpVector.Y < 0.95
-
-                for _, V61 in V17(Boat:GetDescendants()) do
-                    if V61:IsA("Seat") and V61.Position.Y < 20 then
-                        Sunk = true
-                    end
-                end
-
-                if not Sunk then
-                    return
-                end
-                Tbl7.SunkBoat = Boat
-            end
-
-            moveBoatGhost(Seat, CFrame.new(Seat.Position.X, Y, Seat.Position.Z), Tbl7.Speed("Speed Boat Find Leviathan"))
-        end
-
-        Tbl7.ReleaseSunkBoat = function()
-            if Tbl7.SunkBoat then
-                Tbl7.SunkBoat = nil
-                stopBoatGhost()
-            end
         end
 
         -- Force reset: delete the head and keep setting Health to 0 until it has stayed at 0 for 3s and the character has respawned
@@ -2736,6 +2673,11 @@ setreadonly(MT, true)]])()
             if getgenv().Tween then
                 getgenv().Tween:Pause()
                 getgenv().Tween:Cancel()
+            end
+
+            if LocalPlayer2.Character:HasTag("ServerSeated") then
+                Tbl7.StandUp()
+                return
             end
 
             wait(1)
@@ -3418,26 +3360,6 @@ setreadonly(MT, true)]])()
                 SaveSettings("Follow Main Y", Arg)
             end,
         })
-
-        local HuntSection = Tbl8.TabSpeeds:AddSection("Boat Tween (Hunting)")
-        AddSpeed(HuntSection, "Speed Boat Find Leviathan", "Boat Speed: Find Leviathan", "Sailing out to look for the Leviathan")
-        AddSpeed(HuntSection, "Speed Boat Return", "Boat Speed: Return (Too Far)", "Sailing back when it's more than 10km away")
-        AddSpeed(HuntSection, "Speed Boat Summon Leviathan", "Boat Speed: Summon Leviathan", "Going to the Leviathan Gate to summon it")
-        AddSpeed(HuntSection, "Speed Boat Shoot Heart Position", "Boat Speed: Shoot Heart Position", "Going to the spot where the Frozen Heart gets shot")
-
-        HuntSection:AddInput("Boat Hunt Y", {
-            Title = "Boat Y",
-            Description = "Height while searching / returning",
-            Default = Tbl7.BoatY(),
-            Numeric = true,
-            Finished = false,
-            Callback = function(Arg)
-                SaveSettings("Boat Hunt Y", V51(Arg) == "string" and V16(Arg) or Arg)
-            end,
-        })
-
-        local DriveSection = Tbl8.TabSpeeds:AddSection("Boat Drive (Tiki / Hydra)")
-        AddSpeed(DriveSection, "Input Speed Boat Auto Drive", "Boat Speed: Drive To Tiki / Hydra", "MaxSpeed/TurnSpeed of the boat while driving the heart to Tiki or Hydra")
     end
 
     Tbl8.TabHunt:AddToggle("Drive Boat To Tiki", {
@@ -4321,50 +4243,24 @@ end
             if Arg then
                 return V61
             end
-            local Tbl9 = {}
-            local Children2, V62 = V61:GetChildren()
+            local Mine, Free = nil, nil
 
-            for _, V63 in V15, Children2, V62 do
-                local Seat = V63:FindFirstChildWhichIsA("Seat") or V63:IsA("Seat") and V63
+            for _, Seat in Tbl7.Seats(V61) do
+                local Role = Tbl7.SeatRole(Seat)
 
-                if Seat and Seat:IsA("Seat") and not Seat:IsA("VehicleSeat") and Seat.Parent.Name ~= "Harpoon" then
-                    if not table.find(Tbl9, Seat) then
-                        table.insert(Tbl9, Seat)
+                if Role ~= "Helm" and Role ~= "Harpoon" then
+                    local User = Seat:GetAttribute("ServerSeatOccupant")
+
+                    if User == LocalPlayer2.UserId then
+                        Mine = Seat
+                    elseif User == nil and not Free then
+                        Free = Seat
                     end
                 end
             end
 
-            local Cannon = V61:FindFirstChild("Cannon")
-
-            if Cannon then
-                local Seat = Cannon:FindFirstChild("Seat")
-
-                if Seat then
-                    Cannon = Seat
-                else
-                    Cannon = Cannon:IsA("Seat") and Cannon
-                end
-
-                if Cannon and Cannon:IsA("Seat") and not Cannon:IsA("VehicleSeat") then
-                    if not table.find(Tbl9, Cannon) then
-                        table.insert(Tbl9, Cannon)
-                    end
-                end
-            end
-
-            local MyHumanoid = LocalPlayer2.Character:FindFirstChildWhichIsA("Humanoid")
-
-            for _, V63 in V18(Tbl9) do
-                if MyHumanoid and V63.Occupant == MyHumanoid then
-                    return V63
-                end
-            end
-
-            for _, V63 in V18(Tbl9) do
-                local Occupant = V63.Occupant
-                if not Occupant or Occupant == MyHumanoid then
-                    return V63
-                end
+            if Mine or Free then
+                return Mine or Free
             end
         end
 
@@ -4555,46 +4451,7 @@ end
         end
 
         DetectSeaEvents = function(Arg, Filter)
-            if (Options["Select Sea Events"].Value.SeaBeast or Arg) and (not Filter or Filter.SeaBeast) then
-                local Children, V60 = game:GetService("Workspace").SeaBeasts:GetChildren()
-
-                for _, V61 in V15, Children, V60 do
-                    if V61.Name == "SeaBeast1" and V61:FindFirstChild("HumanoidRootPart") and V61:FindFirstChild("HealthBBG") then
-                        local Text = V61.HealthBBG.Frame.TextLabel.Text
-                        local Text2 = V61.HealthBBG.Frame.TextLabel.Text
-                        local Str13
-
-                        if string.find(Text:gsub("/%d+,%d+", ""), ",") then
-                            Str13 = Text2:gsub("%d+,%d+/", "")
-                        else
-                            Str13 = Text2:gsub("%d+/", "")
-                        end
-
-                        local Str14 = Str13:gsub(",", "")
-                        if V16(Str14) >= 90000 and LocalPlayer2:DistanceFromCharacter(V61.HumanoidRootPart.Position) < 2000 then
-                            return V61
-                        end
-                    end
-                end
-            end
-
-            if (Options["Select Sea Events"].Value.Terrorshark or Arg) and (not Filter or Filter.Terrorshark) then
-                local Terrorshark = CheckNameBoss("Terrorshark")
-                if Terrorshark and LocalPlayer2:DistanceFromCharacter(Terrorshark.HumanoidRootPart.Position) < 2000 then
-                    return Terrorshark
-                end
-            end
-
-            if (Options["Select Sea Events"].Value.Ship or Arg) and (not Filter or Filter.Ship) then
-                local Children, V60 = game:GetService("Workspace").Enemies:GetChildren()
-
-                for _, V61 in V15, Children, V60 do
-                    if V61:FindFirstChild("Health") and V61.Health.Value > 0 and V61:FindFirstChild("Engine") and LocalPlayer2:DistanceFromCharacter(V61.Engine.Position) < 2000 then
-                        return V61
-                    end
-                end
-            end
-
+            -- Small ones first: sharks, piranhas, Terrorshark, ships from the weakest up, Sea Beast
             if (Options["Select Sea Events"].Value.Shark or Arg) and (not Filter or Filter.Shark) then
                 local V60 = DetectMob(Tbl10)
                 if V60 and LocalPlayer2:DistanceFromCharacter(V60.HumanoidRootPart.Position) < 2000 then
@@ -4609,6 +4466,43 @@ end
                 end
             end
 
+            if (Options["Select Sea Events"].Value.Terrorshark or Arg) and (not Filter or Filter.Terrorshark) then
+                local Terrorshark = CheckNameBoss("Terrorshark")
+                if Terrorshark and LocalPlayer2:DistanceFromCharacter(Terrorshark.HumanoidRootPart.Position) < 2000 then
+                    return Terrorshark
+                end
+            end
+
+            if (Options["Select Sea Events"].Value.Ship or Arg) and (not Filter or Filter.Ship) then
+                local Ship = Tbl7.WeakShip()
+                if Ship then
+                    return Ship
+                end
+            end
+
+            if (Options["Select Sea Events"].Value.SeaBeast or Arg) and (not Filter or Filter.SeaBeast) then
+                local Children, V60 = game:GetService("Workspace").SeaBeasts:GetChildren()
+
+                for _, V61 in V15, Children, V60 do
+                    if V61.Name == "SeaBeast1" and Tbl7.PartOf(V61) and V61:FindFirstChild("HealthBBG") then
+                        local Text = V61.HealthBBG.Frame.TextLabel.Text
+                        local Text2 = V61.HealthBBG.Frame.TextLabel.Text
+                        local Str13
+
+                        if string.find(Text:gsub("/%d+,%d+", ""), ",") then
+                            Str13 = Text2:gsub("%d+,%d+/", "")
+                        else
+                            Str13 = Text2:gsub("%d+/", "")
+                        end
+
+                        local Str14 = Str13:gsub(",", "")
+                        if V16(Str14) >= 90000 and LocalPlayer2:DistanceFromCharacter(Tbl7.PartOf(V61).Position) < 2000 then
+                            return V61
+                        end
+                    end
+                end
+            end
+
             return false
         end
 
@@ -4618,8 +4512,8 @@ end
             local N = 0
 
             if Boat then
-                for _, V61 in V17(Boat:GetDescendants()) do
-                    if (V61:IsA("Seat") or V61:IsA("VehicleSeat")) and V61.Occupant then
+                for _, V61 in Tbl7.Seats(Boat) do
+                    if V61:GetAttribute("ServerSeatOccupant") then
                         N += 1
                     end
                 end
@@ -4725,16 +4619,27 @@ end
                 return
             end
 
-            if Arg:FindFirstChild("Engine") then
-                toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Arg.Engine.Position, Arg.Engine.CFrame * CFrame.new(0, -15, 0))
+            -- above the ship: its Engine is at the water line now and the water hurts
+            if Tbl7.IsShip(Arg) then
+                local Root = LocalPlayer2.Character.HumanoidRootPart
+                local Part = Tbl7.PartOf(Arg)
+                if not Part then
+                    return
+                end
+                local Away = (Root.Position - Part.Position) * Vector3.new(1, 0, 1)
+                Away = Away.Magnitude > 1 and Away.Unit or Vector3.xAxis
+                local Goal = Part.Position + (Config["Auto Dragon Storm(Risk)"] and Away * 25 + Vector3.new(0, 85, 0) or Vector3.new(0, 30, 0))
+                toTarget(Root.Position, Goal, CFrame.new(Goal))
                 return
             end
 
-            if Arg.Name == "SeaBeast1" and Arg:FindFirstChild("HumanoidRootPart") then
-                if (Vector3.new(0, Arg:FindFirstChild("HumanoidRootPart").Position.Y, 0) - Vector3.new(0, -60, 0)).Magnitude <= 175 then
-                    toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Arg.HumanoidRootPart.Position, Arg.HumanoidRootPart.CFrame * CFrame.new(0, 200 + PosDodgeskill, 50), true)
+            if Arg.Name == "SeaBeast1" and Tbl7.PartOf(Arg) then
+                local Part = Tbl7.PartOf(Arg)
+
+                if (Vector3.new(0, Part.Position.Y, 0) - Vector3.new(0, -60, 0)).Magnitude <= 175 then
+                    toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Part.Position, Part.CFrame * CFrame.new(0, 200 + PosDodgeskill, 50), true)
                 else
-                    toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Vector3.new(Arg.HumanoidRootPart.Position.X, -60, Arg.HumanoidRootPart.Position.Z), CFrame.new(Arg.HumanoidRootPart.Position.X, 140, Arg.HumanoidRootPart.Position.Z), true)
+                    toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Vector3.new(Part.Position.X, -60, Part.Position.Z), CFrame.new(Part.Position.X, 140, Part.Position.Z), true)
                 end
             else
                 local N9 = 20
@@ -4866,18 +4771,6 @@ end
 
         local N9 = 440
 
-        local function Fn27(Arg)
-            local Health = Arg:FindFirstChild("Health")
-            if Health then
-                return Health.Value
-            end
-            local Humanoid = Arg:FindFirstChild("Humanoid")
-            if Humanoid then
-                return Humanoid.Health
-            end
-            return nil
-        end
-
         GetClosestGunTargetnpc = function()
             local Character = game.Players.LocalPlayer.Character
             if not Character or not Character:FindFirstChild("HumanoidRootPart") then
@@ -4887,10 +4780,12 @@ end
             local N10 = 9999
             local V61 = nil
 
-            for _, V62 in V18({ workspace.Enemies, workspace.SeaBeasts }) do
+            for _, V62 in V18({ workspace.Enemies, workspace.SeaBeasts, workspace.Boats }) do
                 for _, V63 in V18(V62:GetChildren()) do
-                    local HumanoidRootPart = V63:FindFirstChild("HumanoidRootPart") or V63:FindFirstChild("Body") and V63.Body:FindFirstChild("Part")
-                    local V64 = Fn27(V63)
+                    -- workspace.Boats has the players' boats too, only the NPC ones count
+                    local Ship = Tbl7.IsShip(V63)
+                    local HumanoidRootPart = V63:FindFirstChild("HumanoidRootPart") or V63:FindFirstChild("RootPart") or not Ship and V63:FindFirstChild("Body") and V63.Body:FindFirstChild("Part") or Ship and Tbl7.PartOf(V63)
+                    local V64 = (Ship or V62 ~= workspace.Boats) and Tbl7.Life(V63)
 
                     if HumanoidRootPart and V64 and V64 > 0 and V63 ~= Character then
                         local Magnitude = (HumanoidRootPart.Position - Position).Magnitude
@@ -4978,9 +4873,34 @@ end
         local Validator2 = game.ReplicatedStorage.Remotes.Validator2
         local ReShootGunEvent = game.ReplicatedStorage.Modules.Net["RE/ShootGunEvent"]
 
+        DsAura = { OutUntil = 0 }
+
+        -- TotalShots only goes up when the server accepts a shot; an overheat stops it for about 1s, so 3s = the server ignores the gun
+        DsAura.Stuck = function(Tool)
+            local Now, Shots = os.clock(), Tool:GetAttribute("TotalShots")
+            if Tool ~= DsAura.Tool or Shots ~= DsAura.Shots or Now - DsAura.CalledAt > 1 then
+                DsAura.CountedAt = Now
+            end
+            DsAura.Tool, DsAura.Shots, DsAura.CalledAt = Tool, Shots, Now
+            if Now - DsAura.CountedAt > 3 then
+                DsAura.CountedAt = Now
+                return true
+            end
+            return false
+        end
+
         AutoGunAttackOnce = function()
+            -- re-equipping: the hunt loop and the toggle loop both call this, neither may put it back early
+            if os.clock() < DsAura.OutUntil then
+                return
+            end
             -- Auto Enchant is rolling a weapon: equipping Dragonstorm now would swap it out every frame
             if getgenv().EnchantPausesGun then
+                return
+            end
+            -- the game takes every tool out of your hand at the helm
+            local MyBoat = LocalPlayer2.Character and LocalPlayer2.Character:HasTag("ServerSeated") and checkboat()
+            if MyBoat and Tbl7.MySeat(MyBoat) == MyBoat.VehicleSeat then
                 return
             end
             V13(function()
@@ -5007,6 +4927,13 @@ end
                     ReShootGunEvent:FireServer(Position, {
                         V62.Parent:FindFirstChild("HumanoidRootPart") or V62.Parent:FindFirstChild("UpperTorso") or V62,
                     })
+
+                    -- re-equip: out of the character here, EquipDragonstorm puts it back on the next tick
+                    if DsAura.Stuck(V61) then
+                        print("[Dragonstorm] shots not counted, re-equipping")
+                        DsAura.OutUntil = os.clock() + 0.3
+                        LocalPlayer2.Character.Humanoid:UnequipTools()
+                    end
                 else
                     local V63, V64 = GetValidator2()
                     local UpperTorso = V62.Parent:FindFirstChild("UpperTorso") or V62.Parent:FindFirstChild("HumanoidRootPart") or V62.Parent:FindFirstChildWhichIsA("BasePart") or V62
@@ -5309,18 +5236,24 @@ end
     end
 
     checkboat = function()
-        local Name2 = LocalPlayer2.Name
-        local Children, V60 = game:GetService("Workspace").Boats:GetChildren()
+        local Root = LocalPlayer2.Character and LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
+        local Best, Closest = false, math.huge
 
-        for _, V61 in V15, Children, V60 do
-            if V61:IsA("Model") then
-                if V61:FindFirstChild("Owner") and V21(V61.Owner.Value) == Name2 and V61.Humanoid.Value > 0 then
-                    return V61
+        -- right after a rebuy the old boat can still be around: the closest one counts
+        for _, V61 in workspace.Boats:GetChildren() do
+            local Owner, Life = V61:FindFirstChild("Owner"), V61:FindFirstChild("Humanoid")
+            local Seat = V61:FindFirstChild("VehicleSeat")
+
+            if Owner and V21(Owner.Value) == LocalPlayer2.Name and Life and Life.Value > 0 and Seat then
+                local Distance = Root and (Seat.Position - Root.Position).Magnitude or 0
+
+                if Distance < Closest then
+                    Best, Closest = V61, Distance
                 end
             end
         end
 
-        return false
+        return Best
     end
 
     -- Heart harpoon aim (called from the Account Buy Boat "Auto Shoot Heart" branch of HuntLeviathan).
@@ -5387,6 +5320,35 @@ end
             return Info
         end
 
+        -- Side angle for the shot: how far the tube has to turn to look at the heart, with the sign its weld uses
+        local function AimYaw(Seat, Tube, Target)
+            local Weld = Seat:FindFirstChild("BoatWeld")
+            local To, Dir = Target - Tube.Position, Tube.CFrame.LookVector
+            if not Weld then
+                return Yaw, 0
+            end
+            local Turn = (math.atan2(-To.X, -To.Z) - math.atan2(-Dir.X, -Dir.Z) + math.pi) % (2 * math.pi) - math.pi
+            local _, Now5 = Weld.C0:ToEulerAnglesYXZ()
+            local Want = Now5 + (Weld.Part0 == Seat and 1 or -1) * Turn
+            return math.clamp(Want, -1.13, 1.13), Want
+        end
+
+        -- Can the heart be hit from where the boat is now?
+        Tbl7.HeartReach = function(Harpoon, Cube, Slack)
+            local Seat = Harpoon:FindFirstChild("Seat")
+            local TubeWeld = Seat and Seat:FindFirstChild("TubeWeld")
+            local Tube = TubeWeld and TubeWeld.Part1
+            if not Tube then
+                local Distance = Seat and ((Seat.Position - Cube.Position) * Vector3.new(1, 0, 1)).Magnitude or 0
+                return Distance > 250 and Distance < 450
+            end
+            local CannonWeld = Seat:FindFirstChild("CannonWeld")
+            local Rest = math.asin(math.clamp(Tube.CFrame.LookVector.Y, -1, 1)) - (CannonWeld and (CannonWeld.C0:ToEulerAnglesXYZ()) or 0)
+            local Info = Solve(Tube.Position, Cube.Position, Rest)
+            local _, Want = AimYaw(Seat, Tube, Cube.Position)
+            return not Info.Fallback and Info.Needed <= MaxPitch + math.rad(Slack or 1) and math.abs(Want) < math.rad(60)
+        end
+
         local function ReportAim(Cube, Heart, Info, ClientPitch)
             Say("===== aiming at the heart =====")
             Say("tube (launch point) %s | heart Cube %s size %s", Vec(Info.Origin), Vec(Info.Target), Vec(Cube.Size))
@@ -5405,7 +5367,7 @@ end
                 local Short = Info.Target.Y - HeightAt(Info.Origin.Y, Info.Gravity, Info.RestPitch + MaxPitch, Info.Dist)
                 Say("sending pitch 45.00 deg, the game's maximum. The heart needs %.2f deg, so with this boat distance the ball is expected to pass about %.1f studs below the Cube center (if that is a lot, the boat should be closer to the heart)", math.deg(Info.Needed), Short)
             else
-                Say("sending pitch %.2f deg (%.4f rad), yaw %.6f%s", math.deg(Info.Pitch), Info.Pitch, Yaw, Info.Clamped and " (clamped to the game's -10 deg minimum)" or "")
+                Say("sending pitch %.2f deg (%.4f rad), yaw %.6f%s", math.deg(Info.Pitch), Info.Pitch, Info.Yaw or Yaw, Info.Clamped and " (clamped to the game's -10 deg minimum)" or "")
             end
         end
 
@@ -5517,6 +5479,7 @@ end
                 local Rest = math.asin(math.clamp(Tube.CFrame.LookVector.Y, -1, 1)) - ClientPitch
                 Info = Solve(Tube.Position, Cube.Position, Rest)
                 Pitch = Info.Pitch
+                Info.Yaw = AimYaw(Seat, Tube, Cube.Position)
             elseif Verbose then
                 warn(string.format("[HeartAim] cannot solve the angle, missing: %s%s. Using the old fixed 45 deg", Cube and "" or "FrozenHeart.Cube ", Tube and "" or "Harpoon.Seat.TubeWeld.Part1"))
             end
@@ -5538,7 +5501,7 @@ end
             end
 
             local Ok, Ret = pcall(function()
-                return game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("FireHarpoon", Pitch, Yaw, Harpoon, workspace:GetServerTimeNow())
+                return game:GetService("ReplicatedStorage").Remotes.CommF_:InvokeServer("FireHarpoon", Pitch, Info and Info.Yaw or Yaw, Harpoon, workspace:GetServerTimeNow())
             end)
 
             if not Ready then
@@ -5586,61 +5549,15 @@ end
         end
     end
 
+    -- everyone else sitting on my boat
     countSeatedPlayers = function()
-        local Name2 = LocalPlayer2.Name
-        local Children, V60 = game:GetService("Workspace").Boats:GetChildren()
-        local V61 = nil
-
-        for _, V62 in V15, Children, V60 do
-            if V62:IsA("Model") then
-                if V62:FindFirstChild("Owner") and V21(V62.Owner.Value) == Name2 and V62.Humanoid.Value > 0 then
-                    V61 = V62
-                end
-            end
-        end
-
         local N9 = 0
 
-        if V61 then
-            local Tbl9 = {}
-            local Children2, V62 = V61:GetChildren()
+        for _, Seat in Tbl7.Seats(checkboat()) do
+            local User = Seat:GetAttribute("ServerSeatOccupant")
 
-            for _, V63 in V15, Children2, V62 do
-                local Seat = V63:FindFirstChildWhichIsA("Seat") or V63:IsA("Seat") and V63
-
-                if Seat and Seat:IsA("Seat") and not Seat:IsA("VehicleSeat") then
-                    if not table.find(Tbl9, Seat) then
-                        table.insert(Tbl9, Seat)
-                    end
-                end
-            end
-
-            local Cannon = V61:FindFirstChild("Cannon")
-
-            if Cannon then
-                local Seat = Cannon:FindFirstChild("Seat") or Cannon:IsA("Seat") and Cannon
-
-                if Seat and Seat:IsA("Seat") and not Seat:IsA("VehicleSeat") then
-                    if not table.find(Tbl9, Seat) then
-                        table.insert(Tbl9, Seat)
-                    end
-                end
-            end
-
-            for _, V63 in V18(Tbl9) do
-                local Occupant = V63.Occupant
-
-                if Occupant and Occupant:IsA("Humanoid") then
-                    local Parent = Occupant.Parent
-
-                    if Parent then
-                        local PlayerFromCharacter = game.Players:GetPlayerFromCharacter(Parent)
-
-                        if PlayerFromCharacter and PlayerFromCharacter ~= LocalPlayer2 then
-                            N9 += 1
-                        end
-                    end
-                end
+            if User ~= nil and User ~= LocalPlayer2.UserId then
+                N9 += 1
             end
         end
 
@@ -5662,108 +5579,500 @@ end
         return Tween
     end
 
-    do
-        local Part = nil
-        local Tween = nil
-        local V60 = nil
-        local Flag3 = false
+    -- Boats are simulated by the server since Dec 2026: writing CFrame/Throttle/MaxSpeed does nothing, only the helm input counts.
+    -- moveBoatGhost(Seat, CFrame, Near) sets where to go (call it again to keep going), stopBoatGhost lets the helm go.
+    -- Planner = the one from ReliquiasKaitun.luau: reefs, islands, ships, twisters and rogue waves are avoided. Own function = own 200 locals.
+    ;(function()
+        local RS, Run, Player = game:GetService("ReplicatedStorage"), game:GetService("RunService"), LocalPlayer2
+        local Flat = Vector3.new(1, 0, 1)
+        local Pilot = { Snags = {}, Near = 60 }
+        Tbl7.Pilot = Pilot
+        local Controller, Input, Rocks, Forms, Waves, oldAxes
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.IgnoreWater = true
+        local Turn, Steps, Tick, Look = 145, 13, 0.6, 1500
+        local throttle, steer = 0, 0
 
-        local function Fn25(Arg)
-            if Part and Part.Parent == workspace then
-                return Part
-            end
-            local BananaBoatGhostPart = workspace:FindFirstChild("BananaBoatGhostPart")
-
-            if BananaBoatGhostPart then
-                BananaBoatGhostPart:Destroy()
-            end
-
-            Part = Instance.new("Part")
-            Part.Name = "BananaBoatGhostPart"
-            Part.Size = Vector3.one
-            Part.Anchored = true
-            Part.CanCollide = false
-            Part.CanTouch = false
-            Part.CanQuery = false
-            Part.Transparency = 1
-            Part.CFrame = Arg.CFrame
-            Part.Parent = workspace
-            return Part
-        end
-
-        stopBoatGhost = function()
-            Flag3 = false
-            V60 = nil
-
-            if Tween then
-                Tween:Cancel()
-                Tween = nil
-            end
-
-            if Part then
-                Part:Destroy()
-                Part = nil
-            end
-
-            V13(function()
-                local V61 = checkboat()
-
-                if V61 and V61:FindFirstChild("VehicleSeat") then
-                    V61.VehicleSeat.AssemblyLinearVelocity = Vector3.zero
-                    V61.VehicleSeat.AssemblyAngularVelocity = Vector3.zero
+        local function start()
+            if oldAxes then return true end
+            local ok, err = pcall(function()
+                local BC = RS.Controllers.BoatController
+                Controller, Input = require(BC), require(BC.Input)
+                Rocks = require(RS.RockGenerator.Layout)
+                Forms = require(RS.Modules.World.SeaFormations)
+                Waves = require(RS.Modules.World.SeaWaves)
+                oldAxes = Input.sampleAxes
+                Input.sampleAxes = function(...)
+                    if not Pilot.Goal then return oldAxes(...) end
+                    return throttle, steer
                 end
             end)
+            if not ok and Pilot.Err ~= err then Pilot.Err = err warn("[Pilot] can't start:", err) end
+            return ok
         end
 
-        moveBoatGhost = function(Arg, Arg2, Arg3)
-            if not Arg or not Arg.Parent then
-                return
+        local function wrap(a) return (a + math.pi) % (2 * math.pi) - math.pi end
+        local function forward(yaw) return Vector3.new(-math.sin(yaw), 0, -math.cos(yaw)) end
+        local function yawOf(v) return math.atan2(-v.X, -v.Z) end
+        local function obstacles(pos, mine)
+            local r, list = Look + 400, {}
+            Rocks.reefsIn(pos.X - r, pos.Z - r, pos.X + r, pos.Z + r, list)
+            for _, f in Forms.footprintsIn(pos.X - r, pos.Z - r, pos.X + r, pos.Z + r, {}) do
+                list[#list + 1] = { x = f.x, z = f.z, radius = f.reach }
             end
-            local V61 = Fn25(Arg)
-
-            if (Arg.Position - V61.Position).Magnitude > 200 then
-                V61.CFrame = Arg.CFrame
+            for _, folder in { workspace.Boats, workspace.Enemies } do
+                for _, boat in folder:GetChildren() do
+                    local seat = boat ~= mine and (folder == workspace.Boats or boat:GetAttribute("IsBoat")) and boat:FindFirstChild("VehicleSeat")
+                    if seat then list[#list + 1] = { x = seat.Position.X, z = seat.Position.Z, radius = 110 } end
+                end
             end
-
-            V61.CFrame = CFrame.new(V61.Position.X, Arg2.Position.Y, V61.Position.Z)
-            V60 = Arg2
-            Flag3 = true
-            local Magnitude = (Arg2.Position - V61.Position).Magnitude
-            if Magnitude < 6 then
-                return
+            local now = workspace:GetServerTimeNow()
+            for _, t in Waves.Twisters.getTwisters() do
+                local x, z = Waves.Twisters.position(t, now)
+                list[#list + 1] = { x = x, z = z, radius = t.radius * 1.3 }
             end
-
-            if Tween and V60 and (V60.Position - Arg2.Position).Magnitude < 2 then
-                return
+            for _, v in Waves.Vortices.getVortices() do list[#list + 1] = { x = v.x, z = v.z, radius = v.radius } end
+            for i = #Pilot.Snags, 1, -1 do
+                if os.clock() > Pilot.Snags[i].ends then table.remove(Pilot.Snags, i) else list[#list + 1] = Pilot.Snags[i] end
             end
-
-            if Tween then
-                Tween:Cancel()
+            local land = {}
+            for _, child in workspace.Map:GetChildren() do if child.Name ~= "SeaScenery" and child.Name ~= "FrozenHeart" then land[#land + 1] = child end end
+            params.FilterDescendantsInstances = land
+            return list
+        end
+        local function sail(pos, yaw, speed, goal, list, land)
+            local gapBest, from, rate = math.huge, pos, speed / Turn
+            for i = 1, Steps do
+                yaw += math.clamp(wrap(goal - yaw), -rate * Tick, rate * Tick)
+                local dir = forward(yaw)
+                pos += dir * speed * Tick
+                for _, o in list do
+                    local dx, dz = o.x - pos.X, o.z - pos.Z
+                    local reach = o.radius + 230
+                    if math.abs(dx) < reach and math.abs(dz) < reach then
+                        local along = math.clamp(dx * dir.X + dz * dir.Z, -110, 60)
+                        dx, dz = dx - dir.X * along, dz - dir.Z * along
+                        local gap = math.sqrt(dx * dx + dz * dz) - o.radius - 48
+                        gapBest = math.min(gapBest, gap)
+                        if gap <= 0 then return i * 2, 0 end
+                    end
+                end
+                if land and i % 2 == 0 then
+                    local path = Vector3.new(pos.X - from.X, 0, pos.Z - from.Z) + dir * 110
+                    for side = -1, 1 do
+                        if workspace:Raycast(Vector3.new(from.X - dir.Z * side * 55, 8, from.Z + dir.X * side * 55), path, params) then return i * 2 - 3, 0 end
+                    end
+                    from = pos
+                end
             end
-
-            Tween = game:GetService("TweenService"):Create(V61, TweenInfo.new(math.max(Magnitude / Arg3, 0.1), Enum.EasingStyle.Linear), { CFrame = Arg2 })
-            Tween:Play()
+            return nil, gapBest
+        end
+        local function plan(pos, yaw, speed, want, list)
+            speed = math.max(speed, 70)
+            local close = {}
+            for _, o in list do
+                local reach = speed * Tick * Steps + o.radius + 200
+                if (o.x - pos.X) ^ 2 + (o.z - pos.Z) ^ 2 < reach * reach then close[#close + 1] = o end
+            end
+            if os.clock() - (Pilot.LandAt or 0) > 2 then
+                Pilot.LandAt, Pilot.Land = os.clock(), false
+                for i = 0, 15 do
+                    if workspace:Raycast(Vector3.new(pos.X, 8, pos.Z), forward(i * math.pi / 8) * 1900, params) then Pilot.Land = true break end
+                end
+            end
+            local best, bestCost, tried = want, math.huge, 0
+            for n = 0, 23 do
+                local off = math.rad(math.ceil(n / 2) * (n % 2 == 0 and 15 or -15))
+                local try = wrap(want + off)
+                local cost = math.abs(off) + math.abs(wrap(try - (Pilot.Course or yaw))) * 0.25
+                if cost < bestCost then
+                    tried += 1
+                    if tried % 4 == 0 then Run.Heartbeat:Wait() end
+                    local hit, gap = sail(pos, yaw, speed, try, close, Pilot.Land)
+                    cost += hit and 40 - hit or math.max(0, 1 - gap / 70) * 2
+                    if cost < bestCost then best, bestCost = try, cost end
+                end
+            end
+            return best
+        end
+        -- coarse A* (100-stud cells, 3000 around): the 24-heading planner alone circles forever behind an island
+        local function around(pos, goal, list)
+            local N, S = 30, 100
+            local land = OverlapParams.new()
+            land.FilterType = Enum.RaycastFilterType.Include
+            land.FilterDescendantsInstances = params.FilterDescendantsInstances
+            land.MaxParts = 1
+            local solid = {}
+            local function at(x, z) return Vector3.new(pos.X + x * S, 8, pos.Z + z * S) end
+            local function key(x, z) return (x + N) * 100 + z + N end
+            local function blocked(x, z)
+                if x == 0 and z == 0 then return false end
+                local k = key(x, z)
+                if solid[k] == nil then
+                    local p = at(x, z)
+                    local hit = #workspace:GetPartBoundsInBox(CFrame.new(p), Vector3.new(240, 8, 240), land) > 0
+                    for _, o in list do
+                        if hit then break end
+                        hit = (o.x - p.X) ^ 2 + (o.z - p.Z) ^ 2 < (o.radius + 90) ^ 2
+                    end
+                    solid[k] = hit
+                end
+                return solid[k]
+            end
+            local function left(x, z) return ((goal - at(x, z)) * Flat).Magnitude end
+            local gx, gz = math.round((goal.X - pos.X) / S), math.round((goal.Z - pos.Z) / S)
+            local inside = math.abs(gx) < N and math.abs(gz) < N
+            if inside and blocked(gx, gz) then
+                local bx, bz, bd
+                for r = 1, 8 do
+                    for dx = -r, r do
+                        for dz = -r, r do
+                            if math.max(math.abs(dx), math.abs(dz)) == r and math.max(math.abs(gx + dx), math.abs(gz + dz)) <= N and not blocked(gx + dx, gz + dz) then
+                                local d = dx * dx + dz * dz
+                                if not bd or d < bd then bx, bz, bd = gx + dx, gz + dz, d end
+                            end
+                        end
+                    end
+                    if bd then break end
+                end
+                if bd then goal = at(bx, bz) end
+            end
+            local closest, near, pops = nil, math.huge, 0
+            local open, cost, came, done, last = { { 0, 0, left(0, 0) } }, { [key(0, 0)] = 0 }, {}, {}, nil
+            while #open > 0 do
+                local b = 1
+                for i = 2, #open do if open[i][3] < open[b][3] then b = i end end
+                local c = open[b]
+                open[b] = open[#open]
+                open[#open] = nil
+                local x, z = c[1], c[2]
+                local k = key(x, z)
+                if not done[k] then
+                    done[k] = true
+                    pops += 1
+                    local rest = left(x, z)
+                    if rest < near then closest, near = c, rest end
+                    if rest < S or not inside and (math.abs(x) == N or math.abs(z) == N) then last = c break end
+                    if pops > 2500 then break end
+                    for dx = -1, 1 do
+                        for dz = -1, 1 do
+                            local nk = key(x + dx, z + dz)
+                            if (dx ~= 0 or dz ~= 0) and math.abs(x + dx) <= N and math.abs(z + dz) <= N and not done[nk] and not blocked(x + dx, z + dz) then
+                                local g = cost[k] + S * math.sqrt(dx * dx + dz * dz)
+                                if g < (cost[nk] or math.huge) then
+                                    cost[nk], came[nk] = g, c
+                                    open[#open + 1] = { x + dx, z + dz, g + left(x + dx, z + dz) }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            last = last or closest
+            if not last then return nil, goal end
+            local path = {}
+            while last do
+                table.insert(path, 1, last)
+                last = came[key(last[1], last[2])]
+            end
+            for i = #path, 2, -1 do
+                local n, free = math.max(math.abs(path[i][1]), math.abs(path[i][2])), true
+                for j = 1, n do
+                    if blocked(math.round(path[i][1] * j / n), math.round(path[i][2] * j / n)) then free = false break end
+                end
+                if free then
+                    -- the boat turns in a 145-stud circle: a closer point beside it can never be reached, it just orbits it
+                    while i < #path and math.max(math.abs(path[i][1]), math.abs(path[i][2])) < 4 do i += 1 end
+                    return at(path[i][1], path[i][2]), goal
+                end
+            end
+            return path[2] and at(path[2][1], path[2][2]), goal
+        end
+        -- one side per wave, kept until it is behind: choosing again every step made the boat circle in front of it
+        local function flee(pos, goal)
+            local now = workspace:GetServerTimeNow()
+            for _, w in Waves.RogueWaves.getWaves() do
+                if Waves.RogueWaves.isActive(w, now) then
+                    local ahead, side = Waves.RogueWaves.frame(w, pos.X, pos.Z, now)
+                    local key = ("%.4f %.4f"):format(w.dirX, w.dirZ)
+                    local mine = Pilot.Wave
+                    if ahead > -150 and ahead < 3500 and math.abs(side) < w.length + 600 then
+                        if not mine or mine.key ~= key then
+                            if math.abs(side) >= w.length + 250 then continue end
+                            mine = { key = key, out = side >= 0 and 1 or -1 }
+                            Pilot.Wave = mine
+                        end
+                        local away = Vector3.new(-w.dirZ * mine.out, 0, w.dirX * mine.out)
+                        local along = Vector3.new(w.dirX, 0, w.dirZ)
+                        if side * mine.out < w.length + 250 then return yawOf(away + along * (ahead < 1500 and 0.5 or 0)) end
+                        -- out of its way: to the goal if that does not cross it, else past it the other way
+                        local to = (goal - pos) * Flat
+                        if to:Dot(away) < 0 then return yawOf(-along) end
+                    elseif mine and mine.key == key and ahead <= -150 then
+                        Pilot.Wave = nil
+                    end
+                end
+            end
         end
 
-        game:GetService("RunService").Heartbeat:Connect(function()
-            if not Flag3 or not Part or not Part.Parent then
+        Tbl7.BoatSpeed = function()
+            local sailing = start() and Controller.getSailing()
+            return sailing and sailing.speed or 0
+        end
+
+        local function steerBoat()
+            local boat = checkboat()
+            local seat = boat and boat:FindFirstChild("VehicleSeat")
+            -- off the helm = trip over, so an old goal can't sail the boat away the next time somebody sits
+            if not seat or seat:GetAttribute("ServerSeatOccupant") ~= Player.UserId then Pilot.Goal, throttle, steer = nil, 0, 0 return end
+            local pose = Controller.getPose(boat)
+            if not pose then throttle, steer = 0, 0 return end
+            local pos, yaw = pose.Position, yawOf(pose.LookVector)
+            local speed = Tbl7.BoatSpeed()
+            local goal = Pilot.Goal
+            local to = (goal - pos) * Flat
+            -- "west forever" goals: a closer point in the same direction, float precision is bad that far out
+            if to.Magnitude > 20000 then goal = pos + to.Unit * 20000 end
+            local list = obstacles(pos, boat)
+            if os.clock() - (Pilot.WayAt or 0) > 2 then
+                Pilot.WayAt = os.clock()
+                Pilot.Way, Pilot.Real = around(pos, goal, list)
+            end
+            if not Pilot.Goal then throttle, steer = 0, 0 return end
+            goal = to.Magnitude < 20000 and Pilot.Real or goal
+            local gap = ((goal - pos) * Flat).Magnitude
+            if gap < Pilot.Near + (Pilot.Arrived and 60 or 0) then
+                Pilot.Arrived = true
+                throttle, steer = speed > 8 and -1 or 0, 0
                 return
             end
-            local V61 = checkboat()
-            if not V61 or not V61:FindFirstChild("VehicleSeat") then
-                stopBoatGhost()
-                return
+            Pilot.Arrived = false
+            local way = Pilot.Way and ((Pilot.Way - pos) * Flat).Magnitude > 120 and Pilot.Way or goal
+            local escape = flee(pos, way)
+            Pilot.Spun = (Pilot.Spun or 0) + wrap(yaw - (Pilot.Yaw or yaw))
+            Pilot.Yaw = yaw
+            if not Pilot.From or ((Pilot.From - pos) * Flat).Magnitude > 900 then Pilot.From, Pilot.Spun = pos, 0 end
+            if math.abs(Pilot.Spun) > 7 then Pilot.Spun, Pilot.Straight = 0, os.clock() + 7 end
+            local want = escape or os.clock() < (Pilot.Straight or 0) and yaw or yawOf(way - pos)
+            local course = plan(pos, yaw, math.abs(speed), want, list)
+            if not Pilot.Goal then throttle, steer = 0, 0 return end
+            Pilot.Course = course
+            yaw = yawOf(Controller.getPose(boat).LookVector)
+            local turn = wrap(course - yaw)
+            local dt = Pilot.At and math.min(os.clock() - Pilot.At, 1) or 0
+            Pilot.At = os.clock()
+            Pilot.Slow = throttle ~= 0 and math.abs(speed) < 15 and (Pilot.Slow or 0) + dt or 0
+            if Pilot.Slow > 3 then
+                if throttle > 0 then
+                    local a = pos + forward(yaw) * 150
+                    Pilot.Snags = { { x = a.X, z = a.Z, radius = 30, ends = os.clock() + 12 } }
+                end
+                Pilot.Back, Pilot.Slow = throttle > 0 and os.clock() + 2.5 or nil, 0
             end
-            local VehicleSeat = V61.VehicleSeat
-            if not LocalPlayer2.Character or not LocalPlayer2.Character:FindFirstChild("Humanoid") or not LocalPlayer2.Character.Humanoid.Sit or LocalPlayer2.Character.Humanoid.SeatPart ~= VehicleSeat then
-                stopBoatGhost()
-                return
+            if Pilot.Back and os.clock() < Pilot.Back then
+                throttle, steer = -1, turn > 0 and 1 or -1
+            else
+                Pilot.Back = nil
+                local left = gap - Pilot.Near
+                -- close to the end: slow down early, a full brake at the last moment overshoots
+                throttle = left > 500 and 1 or speed > 25 and speed > left * 0.6 and -1 or speed > 25 and speed > left * 0.35 and 0 or 1
+                steer = math.clamp(-turn * 2.5, -1, 1)
             end
-            NoclipBoat(V61)
-            VehicleSeat.CFrame = Part.CFrame
-            VehicleSeat.AssemblyLinearVelocity = Vector3.zero
-            VehicleSeat.AssemblyAngularVelocity = Vector3.zero
+        end
+
+        task.spawn(function()
+            while true do
+                if Pilot.Goal then
+                    local ok, err = pcall(steerBoat)
+                    if not ok then
+                        throttle, steer = 0, 0
+                        if Pilot.Err ~= err then Pilot.Err = err warn("[Pilot]", err) end
+                    end
+                end
+                task.wait(0.3)
+            end
         end)
+
+        stopBoatGhost = function()
+            Pilot.Goal, Pilot.Arrived = nil, false
+            throttle, steer = 0, 0
+        end
+
+        moveBoatGhost = function(Arg, Arg2, Near)
+            if not Arg or not Arg.Parent or not start() then
+                return
+            end
+            local Goal = Arg2.Position * Flat
+
+            if not Pilot.Last or (Pilot.Last - Goal).Magnitude > 50 then
+                Pilot.Way, Pilot.Real, Pilot.WayAt, Pilot.Arrived = nil, nil, nil, false
+                Pilot.Last = Goal
+            end
+            Pilot.Goal, Pilot.Near = Goal, Near or 60
+        end
+    end)()
+
+    -- Seats: anchored Parts tagged "ServerSeat" now, not Seat/VehicleSeat. SeatPart and Occupant stay empty, the attribute says who sits.
+    do
+        local Cache = { At = 0 }
+
+        Tbl7.Seats = function(Boat)
+            if not Boat then
+                return {}
+            end
+
+            if Cache.Boat ~= Boat or tick() - Cache.At > 1 then
+                Cache = { Boat = Boat, At = tick(), List = {} }
+
+                for _, Part in Boat:GetDescendants() do
+                    if Part:HasTag("ServerSeat") then
+                        table.insert(Cache.List, Part)
+                    end
+                end
+            end
+
+            return Cache.List
+        end
+    end
+
+    Tbl7.SeatRole = function(Seat)
+        if Seat.Name == "VehicleSeat" then
+            return "Helm"
+        end
+        return Seat.Parent.Name == "Harpoon" and "Harpoon" or Seat:GetAttribute("ServerSeatRole")
+    end
+
+    Tbl7.HarpoonSeat = function(Boat)
+        for _, Seat in Tbl7.Seats(Boat) do
+            if Tbl7.SeatRole(Seat) == "Harpoon" then
+                return Seat
+            end
+        end
+    end
+
+    Tbl7.MySeat = function(Boat)
+        local Character = LocalPlayer2.Character
+        if not Boat or not Character or not Character:HasTag("ServerSeated") then
+            return nil
+        end
+
+        for _, Seat in Tbl7.Seats(Boat) do
+            if Seat:GetAttribute("ServerSeatOccupant") == LocalPlayer2.UserId then
+                return Seat
+            end
+        end
+    end
+
+    Tbl7.StandUp = function()
+        local Character = LocalPlayer2.Character
+        local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+        if not Humanoid then
+            return
+        end
+        Humanoid.Sit = false
+        local Now5 = tick()
+
+        while Character:HasTag("ServerSeated") and tick() - Now5 < 1.5 do
+            task.wait()
+        end
+    end
+
+    -- One step towards sitting in Seat: far = tween, close = ask the server for it. The noclip BodyVelocity cancels the sit, so it goes first.
+    Tbl7.Board = function(Seat, Direct)
+        local Character = LocalPlayer2.Character
+        local Root = Character and Character:FindFirstChild("HumanoidRootPart")
+        local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
+        if not Seat or not Seat.Parent or not Root or not Humanoid or Humanoid.Health <= 0 then
+            return
+        end
+
+        if Humanoid.Sit or Character:HasTag("ServerSeated") then
+            Tbl7.StandUp()
+        end
+
+        if (Root.Position - Seat.Position).Magnitude > 25 then
+            local Above = Seat.Position + Vector3.new(0, 15, 0)
+            toTarget(Root.Position, Above, CFrame.new(Above), false, Direct)
+            return
+        end
+
+        if getgenv().Tween then
+            getgenv().Tween:Cancel()
+        end
+        getgenv().noclip = false
+        Seat:SetAttribute("ServerSeatDisabled", nil)
+        local Now5 = tick()
+
+        while tick() - Now5 < 2.5 and Seat.Parent and Root.Parent and Seat:GetAttribute("ServerSeatOccupant") == nil do
+            if Root:FindFirstChild("EffectsSY") then
+                Root.EffectsSY:Destroy()
+            end
+            Root.CFrame = Seat.CFrame * CFrame.new(0, 3, 0)
+            Root.AssemblyLinearVelocity = Vector3.zero
+            game:GetService("ReplicatedStorage").Modules.Net["RE/ServerSeat"]:FireServer("Sit", Seat)
+            task.wait(0.3)
+        end
+    end
+
+    -- Touching a seat sits you down: off for every free one, Board asks for the right one itself. In a wrong one = stand up
+    Tbl7.GuardSeats = function(Boat, IsMain, ShootHeart)
+        for _, Seat in Tbl7.Seats(Boat) do
+            local Role, User = Tbl7.SeatRole(Seat), Seat:GetAttribute("ServerSeatOccupant")
+
+            if User == nil then
+                Seat:SetAttribute("ServerSeatDisabled", true)
+            elseif User == LocalPlayer2.UserId then
+                local Right
+
+                if IsMain then
+                    Right = Role == "Helm" or Role == "Harpoon" and ShootHeart
+                else
+                    Right = Role ~= "Helm" and Role ~= "Harpoon"
+                end
+
+                if not Right then
+                    Tbl7.StandUp()
+                end
+            end
+        end
+    end
+
+    -- Sea enemies: ships moved to workspace.Boats (NpcShip) and Sea Beasts have no HumanoidRootPart
+    Tbl7.IsShip = function(Model)
+        return Model:GetAttribute("NpcShip") or Model.Parent == workspace.Enemies and (Model:GetAttribute("IsBoat") or Model:FindFirstChild("Engine")) and true or false
+    end
+
+    Tbl7.Life = function(Model)
+        local Value = Model:FindFirstChild("Health")
+        local Humanoid = Model:FindFirstChildOfClass("Humanoid")
+        if not Value and Humanoid then
+            return Humanoid.Health
+        end
+        Value = Value or Model:FindFirstChild("Humanoid")
+        return Value and Value:IsA("ValueBase") and tonumber(Value.Value) or 0
+    end
+
+    Tbl7.PartOf = function(Model)
+        return Model:FindFirstChild("HumanoidRootPart") or Model:FindFirstChild("Engine") or Model:FindFirstChild("RootPart") or Model:FindFirstChild("VehicleSeat") or Model:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    -- Weakest ship first (Brigade before Grand Brigade)
+    Tbl7.WeakShip = function()
+        local Best, Least = nil, math.huge
+
+        for _, Folder in { workspace.Enemies, workspace.Boats } do
+            for _, Model in Folder:GetChildren() do
+                local Life = Tbl7.IsShip(Model) and Tbl7.Life(Model) or 0
+                local Part = Life > 0 and Life < Least and Tbl7.PartOf(Model)
+
+                if Part and LocalPlayer2:DistanceFromCharacter(Part.Position) < 2000 then
+                    Best, Least = Model, Life
+                end
+            end
+        end
+
+        return Best
     end
 
     DetectItemPlr = function(Arg)
@@ -5874,32 +6183,6 @@ end
             end)
         end)
 
-        local function Fn25(Arg, Arg2)
-            local CFrame_ = Arg.PrimaryPart.CFrame
-            local Unit = (CFrame_.LookVector * Vector3.new(1, 0, 1)).Unit
-            local Unit2 = ((Arg2 - CFrame_.Position) * Vector3.new(1, 0, 1)).Unit
-            local V60 = math.acos(math.clamp(Unit:Dot(Unit2), -1, 1))
-            local V61 = Unit:Cross(Unit2)
-            local V62 = math.deg(V60)
-            local N11
-
-            if V61.Y < 0 then
-                N11 = -V62
-            else
-                N11 = V62
-            end
-
-            return N11
-        end
-
-        local function Fn26(Arg, Arg2)
-            local Position = Arg.PrimaryPart.Position
-            local Cframe = CFrame.lookAt
-            local Vector = Vector3.new(Arg2.X, Position.Y, Arg2.Z)
-            local V60 = Cframe(Position, Vector)
-            Arg:SetPrimaryPartCFrame(V60)
-        end
-
         local Tbl9 = {
             Vector3.new(7415.8325, 24.000849, -6664.6826),
             Vector3.new(-4703.16, 24.00002, -7.8222027),
@@ -5916,120 +6199,42 @@ end
             Vector3.new(5203.809, 24.00104, 2013.0905),
         }
 
-        game:GetService("VirtualInputManager")
-
-        local function Fn27(Arg, ThrottleFloat)
-            if not Arg then
-                return
-            end
-            local VehicleSeat = Arg:FindFirstChildWhichIsA("VehicleSeat", true)
-            local PrimaryPart = Arg.PrimaryPart or VehicleSeat
-            local InputSpeedBoatAutoDrive = Tbl7.Speed("Input Speed Boat Auto Drive")
-
-            if VehicleSeat then
-                VehicleSeat.MaxSpeed = InputSpeedBoatAutoDrive
-                VehicleSeat.TurnSpeed = InputSpeedBoatAutoDrive
-                VehicleSeat.ThrottleFloat = ThrottleFloat
-                VehicleSeat.Throttle = ThrottleFloat
-            end
-
-            if PrimaryPart then
-                PrimaryPart.ThrottleFloat = ThrottleFloat
-                PrimaryPart.Throttle = ThrottleFloat
-            end
-        end
-
-        local function Fn28(Arg)
-            local PrimaryPart = Arg.PrimaryPart or Arg:FindFirstChildWhichIsA("VehicleSeat", true)
-            if not PrimaryPart then
-                return
-            end
-            local Now5 = tick()
-
-            while tick() - Now5 < 5 and task.wait() do
-                Fn27(Arg, -1)
-                NoclipBoat(Arg)
-            end
-
-            Fn27(Arg, 0)
-            task.wait(0.1)
-            Arg:SetPrimaryPartCFrame(PrimaryPart.CFrame * CFrame.Angles(0, 0.87266462599716477, 0))
-            task.wait(0.2)
-            local Now6 = tick()
-
-            while tick() - Now6 < 8 and task.wait() do
-                Fn27(Arg, 1)
-                NoclipBoat(Arg)
-            end
-        end
-
+        -- Same points as always, sailed by the pilot. Starts at the closest one: the boat is slower now, going back to the first is a waste.
         local function Fn29(Arg, Arg2)
-            for _, V60 in V18(Arg) do
-                if not _G.autoDrive or not workspace.Map:FindFirstChild("FrozenHeart") then
-                    break
+            local First, Closest = 1, math.huge
+            local Boat = checkboat()
+
+            for I, V60 in ipairs(Arg) do
+                local Distance = Boat and ((Boat.VehicleSeat.Position - V60) * Vector3.new(1, 0, 1)).Magnitude or math.huge
+                if Distance < Closest then
+                    First, Closest = I, Distance
                 end
+            end
+
+            for I = First, #Arg do
+                local Last = I == #Arg
                 Tbl7.SetStatus(Arg2, Tbl7.Colors.Green)
-                local Now5 = tick()
-                local Position = nil
 
-                while _G.autoDrive and workspace.Map:FindFirstChild("FrozenHeart") and task.wait() do
-                    local V61 = checkboat()
-                    if not V61 then
+                while _G.autoDrive and workspace.Map:FindFirstChild("FrozenHeart") and task.wait(0.3) do
+                    Boat = checkboat()
+                    if not Boat then
+                        stopBoatGhost()
                         return
                     end
-                    local PrimaryPart = V61.PrimaryPart or V61:FindFirstChildWhichIsA("VehicleSeat", true)
-                    if not PrimaryPart then
-                        return
+
+                    if Tbl7.MySeat(Boat) ~= Boat.VehicleSeat then
+                        Tbl7.Board(Boat.VehicleSeat)
+                        continue
                     end
-                    NoclipBoat(V61)
+                    moveBoatGhost(Boat.VehicleSeat, CFrame.new(Arg[I]), Last and 80 or 300)
 
-                    if LocalPlayer2.Character and LocalPlayer2.Character:FindFirstChild("Humanoid") and LocalPlayer2.Character:FindFirstChild("HumanoidRootPart") then
-                        local Humanoid = LocalPlayer2.Character.Humanoid
-
-                        if not Humanoid.Sit then
-                            local VehicleSeat = V61:FindFirstChildWhichIsA("VehicleSeat", true)
-
-                            if VehicleSeat then
-                                LocalPlayer2.Character.HumanoidRootPart.CFrame = VehicleSeat.CFrame + Vector3.new(0, 2, 0)
-                                task.wait(0.2)
-                                VehicleSeat:Sit(Humanoid)
-                                task.wait(0.5)
-                            end
-                        end
-                    end
-
-                    if not Position then
-                        Position = PrimaryPart.Position
-                        Now5 = tick()
-                    end
-
-                    if tick() - Now5 >= 3 then
-                        if (PrimaryPart.Position - Position).Magnitude < 5 then
-                            Fn28(V61)
-                            Tbl7.SetStatus(Arg2, Tbl7.Colors.Green)
-                        end
-
-                        Position = PrimaryPart.Position
-                        Now5 = tick()
-                    end
-
-                    local Magnitude = (PrimaryPart.Position - V60).Magnitude
-                    local V62 = Fn25(V61, V60)
-                    if Magnitude < 15 then
-                        Fn27(V61, 0)
+                    if Tbl7.Pilot.Arrived and (not Last or math.abs(Tbl7.BoatSpeed()) < 10) then
                         break
                     end
-
-                    if math.abs(V62) > 5 then
-                        Fn26(V61, V60)
-                        Fn27(V61, 0)
-                    else
-                        Fn27(V61, 1)
-                    end
                 end
-
-                task.wait(0.3)
             end
+
+            stopBoatGhost()
         end
 
         DriveBoatToTiki = function()
@@ -6053,7 +6258,7 @@ end
         end
 
         -- Every account (driver too, seated or not): the main's boat hasn't moved 20 studs in 8s -> jump, the ones at the boat stay off 3s.
-        -- Off at Tiki, at the Hydra route end and while the FrozenHeart exists (boat stops there on purpose).
+        -- Off at Tiki, at the Hydra route end, while the FrozenHeart exists and with less than 5 seated (boat stops there on purpose).
         Tbl7.Stuck = {}
         Tbl7.BoatStuckJump = function()
             local S = Tbl7.Stuck
@@ -6068,7 +6273,7 @@ end
             local Humanoid = LocalPlayer2.Character:FindFirstChild("Humanoid")
             local Root = LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
 
-            if not Seat or not Humanoid or not Root or workspace.Map:FindFirstChild("FrozenHeart") or (Seat.Position - Vector3.new(-16927.451, 9.086, 433.864)).Magnitude < 1000 or (Seat.Position - Tbl9[#Tbl9]).Magnitude < 300 or (Seat.Position - Tbl10[#Tbl10]).Magnitude < 300 then
+            if not Seat or not Humanoid or not Root or workspace.Map:FindFirstChild("FrozenHeart") or CountSeatedMainBoat() < 5 or (Seat.Position - Vector3.new(-16927.451, 9.086, 433.864)).Magnitude < 1000 or (Seat.Position - Tbl9[#Tbl9]).Magnitude < 300 or (Seat.Position - Tbl10[#Tbl10]).Magnitude < 300 then
                 S.Pos = nil
                 return false
             end
@@ -6150,6 +6355,13 @@ end
 
         NPCManager = require(game:GetService("ReplicatedStorage").NPCManager)
 
+        -- Summon spot: the gate next to the boat, the Frozen Watcher NPC can sit 5k studs away
+        Tbl7.GateCFrame = function()
+            local Gate = workspace.Map:FindFirstChild("LeviathanGate")
+            local Door = Gate and (Gate:FindFirstChild("DOORIGHT") or Gate:FindFirstChildWhichIsA("BasePart", true))
+            return Door and Door:GetPivot()
+        end
+
         DetectNpc = function(Arg)
             local HumanoidRootPart = LocalPlayer2.Character and LocalPlayer2.Character:FindFirstChild("HumanoidRootPart")
             if not HumanoidRootPart then
@@ -6192,6 +6404,55 @@ end
                     return V61.Character
                 end
             end
+        end
+
+        -- At the helm: bow to the heart and stop where the harpoon reaches it. Too close or badly turned: 1000 studs out and in again
+        Tbl7.HeartTries = 0
+        Tbl7.SailToHeart = function(Boat, HarpoonSeat, Cube)
+            local Helm = Boat.VehicleSeat
+            local Now5 = tick()
+            local Out, OutAt, Still
+
+            while task.wait(0.3) do
+                local FrozenHeart = workspace.Map:FindFirstChild("FrozenHeart")
+                if not FrozenHeart or FrozenHeart.Inside:GetAttribute("Harpooned") or not Cube.Parent or not Boat.Parent or Tbl7.MySeat(Boat) ~= Helm then
+                    break
+                end
+                local Gap = (Helm.Position - Cube.Position) * Vector3.new(1, 0, 1)
+                local Stopped = math.abs(Tbl7.BoatSpeed()) < 10
+
+                if tick() - Now5 > 240 then
+                    Tbl7.HeartTries += 1
+                    break
+                elseif Out then
+                    if Gap.Magnitude > 800 or tick() - OutAt > 40 then
+                        Out = nil
+                    else
+                        moveBoatGhost(Helm, CFrame.new(Out), 100)
+                    end
+                elseif Tbl7.HeartReach(HarpoonSeat.Parent, Cube) then
+                    -- near = everything: only brakes
+                    moveBoatGhost(Helm, CFrame.new(Cube.Position), math.huge)
+                    if Stopped then
+                        break
+                    end
+                else
+                    moveBoatGhost(Helm, CFrame.new(Cube.Position), 400)
+                    Still = Tbl7.Pilot.Arrived and Stopped and (Still or tick()) or nil
+
+                    if Still and tick() - Still > 2 then
+                        Still = nil
+                        Tbl7.HeartTries += 1
+                        if Tbl7.HeartTries >= 2 then
+                            break
+                        end
+                        Out = Cube.Position + (Gap.Magnitude > 1 and Gap.Unit or Vector3.xAxis) * 1000
+                        OutAt = tick()
+                    end
+                end
+            end
+
+            stopBoatGhost()
         end
 
         HuntLeviathan = function()
@@ -6238,17 +6499,17 @@ end
                 return
             end
 
-            -- Harpoon seat is only for Shoot Heart (main, FrozenHeart not harpooned yet)
+            -- Harpoon seat is only for Shoot Heart (main, FrozenHeart not harpooned yet), the rest of the seats are for the alts
             local HarpoonBoat = Config["Account Buy Boat"] and checkboat() or checkboatMulti(true)
-            local HarpoonSeat = HarpoonBoat and HarpoonBoat:FindFirstChild("Harpoon") and HarpoonBoat.Harpoon:FindFirstChild("Seat")
+            local HarpoonSeat = HarpoonBoat and Tbl7.HarpoonSeat(HarpoonBoat)
 
-            if HarpoonSeat then
+            if HarpoonBoat then
                 local ShootHeart = Config["Account Buy Boat"] and workspace.Map:FindFirstChild("FrozenHeart") and not workspace.Map.FrozenHeart.Inside:GetAttribute("Harpooned") and true or false
-                HarpoonSeat.CanTouch = ShootHeart
+                Tbl7.GuardSeats(HarpoonBoat, Config["Account Buy Boat"], ShootHeart)
+            end
 
-                if not ShootHeart and LocalPlayer2.Character.Humanoid.SeatPart == HarpoonSeat then
-                    LocalPlayer2.Character.Humanoid.Sit = false
-                end
+            if not workspace.Map:FindFirstChild("FrozenHeart") then
+                Tbl7.HeartTries = 0
             end
 
             if workspace.Map:FindFirstChild("FrozenHeart") then
@@ -6275,51 +6536,45 @@ end
                         end
 
                         local V60 = checkboat()
-                        NoclipBoat(V60)
-                        local N11 = CFrame.new(workspace.Map.FrozenHeart.Cube.Position.X, 31, workspace.Map.FrozenHeart.Cube.Position.Z) * CFrame.new(0, 0, 300)
-                        local Vector = Vector3.new(workspace.Map.FrozenHeart.Cube.Position.X, 31, workspace.Map.FrozenHeart.Cube.Position.Z)
-                        local Cframe = CFrame.new(N11.Position, Vector)
+                        local Cube = workspace.Map.FrozenHeart:FindFirstChild("Cube")
 
-                        if (Cframe.Position - V60.VehicleSeat.Position).Magnitude > 20 then
-                            Tbl7.SetStatus("Tween To Position Shoot Heart", Tbl7.Colors.Blue)
+                        if not V60 or not HarpoonSeat or not Cube then
+                            Tbl7.SetStatus(V60 and "No Harpoon Or Heart Found" or "No Boat For The Heart", Tbl7.Colors.Red)
+                            return
+                        end
 
-                            if LocalPlayer2.Character.Humanoid.SeatPart and LocalPlayer2.Character.Humanoid.SeatPart.Name == "VehicleSeat" then
-                                moveBoatGhost(V60.VehicleSeat, Cframe, Tbl7.Speed("Speed Boat Shoot Heart Position"))
+                        -- after 2 tries to find a good spot: shoot the best possible from here
+                        -- waves tilt the boat: once in the harpoon seat a small miss is no reason to leave it
+                        local Mine = Tbl7.MySeat(V60)
+                        local Reach = Tbl7.HeartReach(HarpoonSeat.Parent, Cube, Mine == HarpoonSeat and 6 or 1) or Tbl7.HeartTries >= 2
 
-                                while true do
-                                    task.wait(0.5)
-                                    NoclipBoat(V60)
-                                    if not ((Cframe.Position - V60.VehicleSeat.Position).Magnitude <= 20 or not LocalPlayer2.Character.Humanoid.Sit) then
-                                        continue
-                                    end
-                                    break
-                                end
-
-                                stopBoatGhost()
-                                wait(1)
-                            else
-                                toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, V60.VehicleSeat.Position, V60.VehicleSeat.CFrame)
-                            end
-                        elseif LocalPlayer2.Character.Humanoid.SeatPart and LocalPlayer2.Character.Humanoid.SeatPart.Parent.Name == "Harpoon" then
+                        if Mine == HarpoonSeat and Reach then
                             Tbl7.SetStatus("Auto Shoot Heart", Tbl7.Colors.Green)
-                            Tbl7.FireHeartHarpoon(V60.Harpoon, workspace.Map.FrozenHeart)
-                        else
+                            Tbl7.FireHeartHarpoon(HarpoonSeat.Parent, workspace.Map.FrozenHeart)
+                        elseif Reach and not (Mine == V60.VehicleSeat and math.abs(Tbl7.BoatSpeed()) > 10) then
                             Tbl7.SetStatus("Tween To Seat Shoot", Tbl7.Colors.Blue)
-                            toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, V60.Harpoon.Seat.Position, V60.Harpoon.Seat.CFrame)
+                            Tbl7.Board(HarpoonSeat)
+                        elseif Mine ~= V60.VehicleSeat then
+                            Tbl7.SetStatus("Tween To Boat", Tbl7.Colors.Blue)
+                            Tbl7.Board(V60.VehicleSeat)
+                        else
+                            Tbl7.SetStatus("Sailing To Shoot Heart", Tbl7.Colors.Blue)
+                            Tbl7.SailToHeart(V60, HarpoonSeat, Cube)
                         end
                     else
                         local V60 = checkboat()
 
-                        if V60 and not LocalPlayer2.Character.Humanoid.Sit or LocalPlayer2.Character.Humanoid.SeatPart.Name ~= "VehicleSeat" then
-                            toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, V60.VehicleSeat.Position, V60.VehicleSeat.CFrame)
+                        if not V60 then
+                            Tbl7.SetStatus("No Boat For The Heart", Tbl7.Colors.Red)
+                        elseif Tbl7.MySeat(V60) ~= V60.VehicleSeat then
+                            Tbl7.Board(V60.VehicleSeat)
                         elseif (Config["Drive Boat To Tiki"] or Config["Drive Boat To Hydra"]) and countSeatedPlayers() < 4 then
                             -- Heart harpooned: don't sail off until every account is sitting on the boat
                             Tbl7.SetStatus("Waiting 4 Players To Drive (" .. countSeatedPlayers() .. "/4)", Tbl7.Colors.Blue)
-                            Tbl7.LiftSunkBoat(V60, 31)
+                            stopBoatGhost()
                             return
                         elseif Config["Drive Boat To Tiki"] then
                             Tbl7.SetStatus("Waiting Go Tiki", Tbl7.Colors.Green)
-                            Tbl7.ReleaseSunkBoat()
                             _G.autoDrive = true
                             getgenv().noclip = false
 
@@ -6331,7 +6586,6 @@ end
                             _G.autoDrive = false
                         elseif Config["Drive Boat To Hydra"] then
                             Tbl7.SetStatus("Waiting Go Hydra", Tbl7.Colors.Green)
-                            Tbl7.ReleaseSunkBoat()
                             _G.autoDrive = true
                             getgenv().noclip = false
 
@@ -6348,15 +6602,7 @@ end
                     local V60 = checkboatMulti()
 
                     if V60 and not LocalPlayer2.Character.Humanoid.Sit then
-                        local N11 = V60.CFrame * CFrame.new(0, 2, 0)
-
-                        if (LocalPlayer2.Character.HumanoidRootPart.Position - N11.Position).Magnitude > 6 then
-                            toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, N11.Position, N11, false, true)
-                        else
-                            V13(function()
-                                V60:Sit(LocalPlayer2.Character.Humanoid)
-                            end)
-                        end
+                        Tbl7.Board(V60, true)
                     elseif LocalPlayer2.Character.Humanoid.Sit and getgenv().noclip then
                         getgenv().noclip = false
                     elseif not V60 and not LocalPlayer2.Character.Humanoid.Sit and not (checkboatMulti(true) and Tbl7.FollowMain()) then
@@ -6400,7 +6646,7 @@ end
                             end)
 
                             if Config["Auto Dragon Storm(Risk)"] then
-                                HumanoidRootPart = PathTerrorshark:FindFirstChild("HumanoidRootPart") or PathTerrorshark:FindFirstChild("Engine")
+                                HumanoidRootPart = Tbl7.PartOf(PathTerrorshark)
 
                                 if PathTerrorshark.Name == "SeaBeast1" then
                                     getgenv().PathSeaBeast = PathTerrorshark
@@ -6415,7 +6661,7 @@ end
                                 UsedualFlock()
                                 ClickM1(PathTerrorshark, true)
                             else
-                                HumanoidRootPart = PathTerrorshark:FindFirstChild("HumanoidRootPart") or PathTerrorshark:FindFirstChild("Engine")
+                                HumanoidRootPart = Tbl7.PartOf(PathTerrorshark)
 
                                 if PathTerrorshark.Name == "SeaBeast1" then
                                     getgenv().PathSeaBeast = PathTerrorshark
@@ -6429,7 +6675,7 @@ end
                                 end
                             end
 
-                            local Flag4 = not PathTerrorshark or not PathTerrorshark.Parent or PathTerrorshark:FindFirstChild("Health") and PathTerrorshark.Health.Value == 0
+                            local Flag4 = not PathTerrorshark or not PathTerrorshark.Parent or Tbl7.Life(PathTerrorshark) <= 0
                             local Flag5
 
                             if Flag4 then
@@ -6483,23 +6729,20 @@ end
                             end
                         elseif Tbl7.BoatStuckJump() then
                             return
-                        elseif OldBoat and LocalPlayer2.Character.Humanoid.Sit then
+                        elseif OldBoat and Tbl7.MySeat(OldBoat) == OldBoat.VehicleSeat then
                             SaveSettings("BoatStatus", "HasBoat")
 
                             if countSeatedPlayers() < 4 then
                                 stopBoatGhost()
                                 local Blue = Tbl7.Colors.Blue
                                 Tbl7.SetStatus("Waiting 4 Players (" .. countSeatedPlayers() .. "/4)", Blue)
-                                Tbl7.LiftSunkBoat(OldBoat, Tbl7.BoatY())
                                 return
                             end
 
-                            Tbl7.SunkBoat = nil
                             stopBoatGhost()
                             SaveSettings("BoatStatus", "Sailing")
                             Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
                             getgenv().noclip = false
-                            local Y = OldBoat.VehicleSeat.Position.Y
                             local Flag4
 
                             if DistanceFindLeviathan() >= 12000 then
@@ -6537,22 +6780,17 @@ end
                                     break
                                 elseif countSeatedPlayers() < 4 then
                                     stopBoatGhost()
-                                    -- already up at Boat Y: always held here, it would drop and sink
-                                    Tbl7.SunkBoat = OldBoat
-                                    Tbl7.LiftSunkBoat(OldBoat, Tbl7.BoatY())
                                     local Blue = Tbl7.Colors.Blue
                                     Tbl7.SetStatus("Waiting players (" .. countSeatedPlayers() .. "/4)", Blue)
                                 elseif Flag4 then
                                     Tbl7.SetStatus("Too far (>10km), returning...", Tbl7.Colors.Yellow)
-                                    stopBoatGhost()
-                                    moveBoatGhost(OldBoat.VehicleSeat, CFrame.new(-32975.9921875, Tbl7.BoatY(), 25963.7109375), Tbl7.Speed("Speed Boat Return"))
+                                    moveBoatGhost(OldBoat.VehicleSeat, CFrame.new(-32975.9921875, 0, 25963.7109375), 300)
                                 else
                                     Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
-                                    stopBoatGhost()
-                                    moveBoatGhost(OldBoat.VehicleSeat, CFrame.new(-10000000, Tbl7.BoatY(), 37016.25), Tbl7.Speed("Speed Boat Find Leviathan"))
+                                    moveBoatGhost(OldBoat.VehicleSeat, CFrame.new(-10000000, 0, 37016.25))
                                 end
 
-                                if not (not LocalPlayer2.Character.Humanoid.Sit or game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") or DetectSeaEventsMythic() or not OldBoat or not OldBoat.Parent or not checkboat()) then
+                                if not (Tbl7.MySeat(OldBoat) ~= OldBoat:FindFirstChild("VehicleSeat") or game.workspace._WorldOrigin.Locations:FindFirstChild("Frozen Dimension") or DetectSeaEventsMythic() or not OldBoat or not OldBoat.Parent or not checkboat()) then
                                     continue
                                 end
                                 break
@@ -6561,18 +6799,10 @@ end
                             stopBoatGhost()
                             SaveSettings("BoatStatus", "Buying")
                             getgenv().OldBoat = OldBoat
-
-                            if OldBoat and OldBoat:FindFirstChild("VehicleSeat") then
-                                V13(function()
-                                    OldBoat.VehicleSeat.CFrame = CFrame.new(OldBoat.VehicleSeat.Position.X, Y, OldBoat.VehicleSeat.Position.Z)
-                                end)
-                            end
-                        elseif OldBoat and not LocalPlayer2.Character.Humanoid.Sit then
+                        else
                             SaveSettings("BoatStatus", "HasBoat")
-
-                            if not LocalPlayer2.Character.Humanoid.Sit and not Tbl7.SeatStuck(OldBoat, OldBoat.VehicleSeat) then
-                                toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, OldBoat.VehicleSeat.Position, OldBoat.VehicleSeat.CFrame)
-                            end
+                            Tbl7.SetStatus("Tween To Boat", Tbl7.Colors.Blue)
+                            Tbl7.Board(OldBoat.VehicleSeat)
                         end
                     else
                         Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
@@ -6585,7 +6815,7 @@ end
                         local V61 = checkboatMulti(true)
 
                         if V60 then
-                            if LocalPlayer2.Character.Humanoid.Sit and LocalPlayer2.Character.Humanoid.SeatPart == V60 then
+                            if Tbl7.MySeat(V61) == V60 then
                                 if getgenv().noclip then
                                     getgenv().noclip = false
 
@@ -6593,19 +6823,8 @@ end
                                         LocalPlayer2.Character.HumanoidRootPart.EffectsSY:Destroy()
                                     end
                                 end
-                            elseif LocalPlayer2.Character.Humanoid.Sit and LocalPlayer2.Character.Humanoid.SeatPart ~= V60 then
-                                LocalPlayer2.Character.Humanoid.Sit = false
-                                task.wait(0.15)
                             else
-                                local N11 = V60.CFrame * CFrame.new(0, 2, 0)
-
-                                if (LocalPlayer2.Character.HumanoidRootPart.Position - N11.Position).Magnitude > 6 then
-                                    toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, N11.Position, N11, false, true)
-                                else
-                                    V13(function()
-                                        V60:Sit(LocalPlayer2.Character.Humanoid)
-                                    end)
-                                end
+                                Tbl7.Board(V60, true)
                             end
                         elseif not V60 and not LocalPlayer2.Character.Humanoid.Sit and V61 then
                             local MeshesSerpentShipRetopoRopes = V61:FindFirstChild("Meshes/Serpent Ship Retopo ropes ", true)
@@ -6840,16 +7059,17 @@ end
                             return
                         end
                         local V62 = checkboat()
+                        local GateCFrame = Tbl7.GateCFrame()
 
                         if V61 and Config["Auto Summon Leviathan"] == false then
                             Tbl7.SetStatus("Auto Summon Off", Tbl7.Colors.Yellow)
-                        elseif V61 then
+                        elseif V61 and GateCFrame then
                             if getgenv().TweenBoatBack then
                                 getgenv().TweenBoatBack:Pause()
                                 getgenv().TweenBoatBack:Cancel()
                             end
 
-                            if LocalPlayer2:DistanceFromCharacter(V61.HumanoidRootPart.Position) < 8 then
+                            if LocalPlayer2:DistanceFromCharacter(GateCFrame.Position) < 8 then
                                 local Now5 = tick()
 
                                 while true do
@@ -6872,12 +7092,16 @@ end
                                     end
                                 end
                             else
-                                toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, V61.HumanoidRootPart.Position, V61.HumanoidRootPart.CFrame)
+                                toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, GateCFrame.Position, GateCFrame)
                             end
                         elseif workspace.Map:FindFirstChild("LeviathanGate") then
-                            local Map = workspace.Map
-                            moveBoatGhost(V62.VehicleSeat, CFrame.new(workspace.Map:FindFirstChild("LeviathanGate").WorldPivot.Position.X, 31, Map:FindFirstChild("LeviathanGate").WorldPivot.Position.Z), Tbl7.Speed("Speed Boat Summon Leviathan"))
-                            NoclipBoat(V62)
+                            if not V62 then
+                                Tbl7.SetStatus("No Boat To The Gate", Tbl7.Colors.Red)
+                            elseif Tbl7.MySeat(V62) ~= V62.VehicleSeat then
+                                Tbl7.Board(V62.VehicleSeat)
+                            else
+                                moveBoatGhost(V62.VehicleSeat, CFrame.new(workspace.Map.LeviathanGate.WorldPivot.Position), 250)
+                            end
                         end
                     else
                         Tbl7.SetStatus("Waiting Summon Leviathan", Tbl7.Colors.Blue)
@@ -6887,12 +7111,13 @@ end
 
                             while true do
                                 wait(1)
+                                local GateCFrame = Tbl7.GateCFrame()
 
-                                if tick() - Now5 >= 30 and Config["Auto Summon Leviathan"] ~= false then
-                                    if LocalPlayer2:DistanceFromCharacter(V61.HumanoidRootPart.Position) < 8 then
+                                if GateCFrame and tick() - Now5 >= 30 and Config["Auto Summon Leviathan"] ~= false then
+                                    if LocalPlayer2:DistanceFromCharacter(GateCFrame.Position) < 8 then
                                         game.ReplicatedStorage.Remotes.CommF_:InvokeServer("OpenLeviathanGate")
                                     else
-                                        toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, V61.HumanoidRootPart.Position, V61.HumanoidRootPart.CFrame)
+                                        toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, GateCFrame.Position, GateCFrame)
                                     end
                                 end
 
