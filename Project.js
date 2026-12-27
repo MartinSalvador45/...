@@ -4271,6 +4271,19 @@ end
         require(game:GetService("ReplicatedStorage").DangerDistance)
     end
 
+    -- The sea ends in a waterfall, a circle of 70000 studs around (-653, -2538) on 2026-12-26: how far this spot is from it
+    Tbl7.ToRim = function(Pos)
+        local Ok, Rim = V13(function()
+            return require(game:GetService("ReplicatedStorage").Modules.World.SeaMap).toRim(Pos.X, Pos.Z)
+        end)
+        return Ok and tonumber(Rim) or 70000 - (Vector3.new(Pos.X, 0, Pos.Z) - Vector3.new(-652.67, 0, -2538.12)).Magnitude
+    end
+
+    -- true = sail back in. Between 5000 and 20000 from the edge the danger is always the highest one
+    Tbl7.NearRim = function(Pos, Returning)
+        return Tbl7.ToRim(Pos) <= (Returning and 20000 or 5000)
+    end
+
     DistanceFindLeviathan = function()
         local V60, V61 = V13(function()
             local V60 = getgenv().v17:GetNearestNPC(game.Players.LocalPlayer.Character.HumanoidRootPart.Position, 2600)[1]
@@ -4614,6 +4627,16 @@ end
 
         getgenv().PosSEaY = -50
 
+        -- recreating the tween every frame lagged the game; follow loops retarget at most every 0.15s
+        FollowAt = 0
+        FollowTween = function(f)
+            if os.clock() - FollowAt < 0.15 then
+                return
+            end
+            FollowAt = os.clock()
+            spawn(f)
+        end
+
         TeleportSeaEvents = function(Arg)
             if not Arg then
                 return
@@ -4753,19 +4776,24 @@ end
             if not V60 then
                 return 0, 1
             end
-            local V61 = getupvalue(V60, 16)
-            local V62 = getupvalue(V60, 14)
-            local V63 = getupvalue(V60, 17)
-            local V64 = getupvalue(V60, 18)
-            local V65 = getupvalue(V60, 15)
-            local V66 = getupvalue(V60, 13)
-            local V67 = getupvalue(V60, 19)
+            -- game updates move these slots (16 -> 19 on 2026-12-26), the constant 727595 marks the place
+            local Slot = table.find(getupvalues(V60), 727595)
+            if not Slot then
+                return 0, 1
+            end
+            local V61 = getupvalue(V60, Slot)
+            local V62 = getupvalue(V60, Slot - 2)
+            local V63 = getupvalue(V60, Slot + 1)
+            local V64 = getupvalue(V60, Slot + 2)
+            local V65 = getupvalue(V60, Slot - 1)
+            local V66 = getupvalue(V60, Slot - 3)
+            local V67 = getupvalue(V60, Slot + 3)
             local N9 = ((V65 * V62 + V66 * V61) % V63 * V63 + V66 * V62) % V64
             local N10 = math.floor(N9 / V63)
             local N11 = V67 + 1
-            setupvalue(V60, 15, N10)
-            setupvalue(V60, 13, N9 - N10 * V63)
-            setupvalue(V60, 19, N11)
+            setupvalue(V60, Slot - 1, N10)
+            setupvalue(V60, Slot - 3, N9 - N10 * V63)
+            setupvalue(V60, Slot + 3, N11)
             return math.floor(N9 / V64 * 16777215), N11
         end
 
@@ -4785,7 +4813,7 @@ end
                     -- workspace.Boats has the players' boats too, only the NPC ones count
                     local Ship = Tbl7.IsShip(V63)
                     local HumanoidRootPart = V63:FindFirstChild("HumanoidRootPart") or V63:FindFirstChild("RootPart") or not Ship and V63:FindFirstChild("Body") and V63.Body:FindFirstChild("Part") or Ship and Tbl7.PartOf(V63)
-                    local V64 = (Ship or V62 ~= workspace.Boats) and Tbl7.Life(V63)
+                    local V64 = (Ship or V62 ~= workspace.Boats) and not Tbl7.Immune(V63) and Tbl7.Life(V63)
 
                     if HumanoidRootPart and V64 and V64 > 0 and V63 ~= Character then
                         local Magnitude = (HumanoidRootPart.Position - Position).Magnitude
@@ -4882,7 +4910,9 @@ end
                 DsAura.CountedAt = Now
             end
             DsAura.Tool, DsAura.Shots, DsAura.CalledAt = Tool, Shots, Now
-            if Now - DsAura.CountedAt > 3 then
+            -- empty pointer = the server thinks the gun is not equipped, no need to wait the 3s
+            local Pointer = Tool:FindFirstChild("ServerEquippedWeaponPointer")
+            if Now - DsAura.CountedAt > (Pointer and not Pointer.Value and 1.2 or 3) then
                 DsAura.CountedAt = Now
                 return true
             end
@@ -4921,8 +4951,6 @@ end
                     -- No waits here: one shot per frame (every caller loop yields with task.wait()), same pacing as dsaura.luau
                     local V63, V64 = GetValidator2()
                     Validator2:FireServer(V63, V64)
-                    local V65, V66 = GetValidator2()
-                    Validator2:FireServer(V65, V66)
 
                     ReShootGunEvent:FireServer(Position, {
                         V62.Parent:FindFirstChild("HumanoidRootPart") or V62.Parent:FindFirstChild("UpperTorso") or V62,
@@ -5116,12 +5144,37 @@ end
             end
         end
 
+        -- parts of the character and the boat, kept up to date by events: GetDescendants on both every frame cost ~5 ms per account
+        local NoclipSets = {}
+        local function NoclipParts(Model)
+            local Set = NoclipSets[Model]
+            if not Set then
+                Set = {}
+                NoclipSets[Model] = Set
+                Model.Destroying:Once(function()
+                    NoclipSets[Model] = nil
+                end)
+                Model.DescendantAdded:Connect(function(Part)
+                    if Part:IsA("BasePart") then
+                        Set[Part] = true
+                    end
+                end)
+                Model.DescendantRemoving:Connect(function(Part)
+                    Set[Part] = nil
+                end)
+                for _, Part in Model:GetDescendants() do
+                    if Part:IsA("BasePart") then
+                        Set[Part] = true
+                    end
+                end
+            end
+            return Set
+        end
+
         game:GetService("RunService").Stepped:Connect(function()
             if LocalPlayer2.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer2.Character:FindFirstChild("Humanoid") then
-                local Descendants, V61 = LocalPlayer2.Character:GetDescendants()
-
-                for _, V62 in V15, Descendants, V61 do
-                    if (V62:IsA("MeshPart") or V62:IsA("Part")) and V62.CanCollide then
+                for V62 in NoclipParts(LocalPlayer2.Character) do
+                    if V62.CanCollide and (V62:IsA("MeshPart") or V62:IsA("Part")) then
                         V62.CanCollide = false
                     end
                 end
@@ -5147,8 +5200,8 @@ end
                         end
 
                         if Owner then
-                            for _, Descendant in V18(V61:GetDescendants()) do
-                                if Descendant:IsA("BasePart") then
+                            for Descendant in NoclipParts(V61) do
+                                if Descendant.CanCollide or Tbl9[Descendant] == nil then
                                     if Tbl9[Descendant] == nil then
                                         Tbl9[Descendant] = Descendant.CanCollide
                                     end
@@ -6043,6 +6096,16 @@ end
         return Model:GetAttribute("NpcShip") or Model.Parent == workspace.Enemies and (Model:GetAttribute("IsBoat") or Model:FindFirstChild("Engine")) and true or false
     end
 
+    -- Sea Beast still rising, Leviathan's tail/armored head: the server takes the shots and does 0 damage
+    Tbl7.Immune = function(Model)
+        if Model.Name == "Leviathan Tail" then
+            return not Model:GetAttribute("HealthEnabled")
+        elseif Model.Name == "Leviathan" then
+            return Model:GetAttribute("Armored")
+        end
+        return Model.Name == "SeaBeast1" and Model:GetAttribute("HealthEnabled") == false
+    end
+
     Tbl7.Life = function(Model)
         local Value = Model:FindFirstChild("Health")
         local Humanoid = Model:FindFirstChildOfClass("Humanoid")
@@ -6641,7 +6704,7 @@ end
                         while true do
                             task.wait()
 
-                            spawn(function()
+                            FollowTween(function()
                                 TeleportSeaEvents(PathTerrorshark)
                             end)
 
@@ -6655,7 +6718,7 @@ end
                                     getgenv().AimPos = CFrame.new(LocalPlayer2.Character.HumanoidRootPart.Position.X, -58, LocalPlayer2.Character.HumanoidRootPart.Position.Z)
                                 end
 
-                                AutoGunAttackOnce()
+                                -- the toggle loop shoots
                             elseif PathTerrorshark:FindFirstChildWhichIsA("Humanoid") then
                                 HumanoidRootPart = PathTerrorshark:FindFirstChild("HumanoidRootPart")
                                 UsedualFlock()
@@ -6743,16 +6806,7 @@ end
                             SaveSettings("BoatStatus", "Sailing")
                             Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
                             getgenv().noclip = false
-                            local Flag4
-
-                            if DistanceFindLeviathan() >= 12000 then
-                                Flag4 = true
-                            else
-                                Flag4 = false
-
-                                if not (DistanceFindLeviathan() <= 4800) then
-                                end
-                            end
+                            local Flag4 = false
 
                             wait(0.5)
 
@@ -6770,11 +6824,7 @@ end
                                     end
                                 end
 
-                                if DistanceFindLeviathan() >= 10000 then
-                                    Flag4 = true
-                                elseif DistanceFindLeviathan() <= 4800 then
-                                    Flag4 = false
-                                end
+                                Flag4 = Tbl7.NearRim(OldBoat.VehicleSeat.Position, Flag4)
 
                                 if Tbl7.BoatStuckJump() or Tbl7.DriverAllJumped() then
                                     break
@@ -6783,7 +6833,7 @@ end
                                     local Blue = Tbl7.Colors.Blue
                                     Tbl7.SetStatus("Waiting players (" .. countSeatedPlayers() .. "/4)", Blue)
                                 elseif Flag4 then
-                                    Tbl7.SetStatus("Too far (>10km), returning...", Tbl7.Colors.Yellow)
+                                    Tbl7.SetStatus("Map edge, returning...", Tbl7.Colors.Yellow)
                                     moveBoatGhost(OldBoat.VehicleSeat, CFrame.new(-32975.9921875, 0, 25963.7109375), 300)
                                 else
                                     Tbl7.SetStatus("Go Find Leviathan", Tbl7.Colors.Blue)
@@ -6917,12 +6967,12 @@ end
 
                             getgenv().AimPos = Target.Hitbox11.CFrame
 
-                            spawn(function()
+                            FollowTween(function()
                                 toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, MainRoot.Position, MainRoot.CFrame)
                             end)
 
                             if Config["Auto Dragon Storm(Risk)"] then
-                                AutoGunAttackOnce()
+                                -- the toggle loop shoots
                             elseif LocalPlayer2:DistanceFromCharacter(Target.Hitbox11.Position) < 400 then
                                 AutoAllSkill()
                             end
@@ -6962,7 +7012,7 @@ end
                                 local CFrame_ = V60.Hitbox11.CFrame
                                 getgenv().AimPos = CFrame_
 
-                                spawn(function()
+                                FollowTween(function()
                                     local Cframe = CFrame.new(V60.HumanoidRootPart.Position.X, 140, V60.HumanoidRootPart.Position.Z)
                                     toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Cframe.Position, Cframe)
                                 end)
@@ -6970,14 +7020,14 @@ end
                                 local CFrame_ = V60.Hitbox11.CFrame
                                 getgenv().AimPos = CFrame_
 
-                                spawn(function()
+                                FollowTween(function()
                                     local Cframe = CFrame.new(V60.HumanoidRootPart.Position.X, 142, V60.HumanoidRootPart.Position.Z)
                                     toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Cframe.Position, Cframe)
                                 end)
                             end
 
                             if Config["Auto Dragon Storm(Risk)"] then
-                                AutoGunAttackOnce()
+                                -- the toggle loop shoots
                             elseif LocalPlayer2:DistanceFromCharacter(V60.RootPart.Position) < 400 then
                                 AutoAllSkill()
                             end
@@ -7013,7 +7063,7 @@ end
                                 local CFrame_ = SeaBeasts2.Hitbox11.CFrame
                                 getgenv().AimPos = CFrame_
 
-                                spawn(function()
+                                FollowTween(function()
                                     local Cframe = CFrame.new(SeaBeasts2.HumanoidRootPart.Position.X, 140, SeaBeasts2.HumanoidRootPart.Position.Z)
                                     toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Cframe.Position, Cframe)
                                 end)
@@ -7021,14 +7071,14 @@ end
                                 local CFrame_ = SeaBeasts2.Hitbox11.CFrame
                                 getgenv().AimPos = CFrame_
 
-                                spawn(function()
+                                FollowTween(function()
                                     local Cframe = CFrame.new(SeaBeasts2.HumanoidRootPart.Position.X, 142, SeaBeasts2.HumanoidRootPart.Position.Z)
                                     toTarget(LocalPlayer2.Character.HumanoidRootPart.Position, Cframe.Position, Cframe)
                                 end)
                             end
 
                             if Config["Auto Dragon Storm(Risk)"] then
-                                AutoGunAttackOnce()
+                                -- the toggle loop shoots
                             elseif LocalPlayer2:DistanceFromCharacter(SeaBeasts2.Hitbox11.Position) < 400 then
                                 AutoAllSkill()
                             end
@@ -9328,6 +9378,17 @@ end
             RefreshWeaponLists()
         end)
     end
+
+    -- Free mouse on the boat: the game's cannon look locks it to the center every frame while you drive (stop = its own release)
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local CannonLook = require(game:GetService("ReplicatedStorage").Controllers.BoatController.Cannons.CannonLook)
+            CannonLook.step = CannonLook.stop
+        end)
+        if not ok then
+            warn("[BoatMouse] " .. tostring(err))
+        end
+    end)
 
     -- Camera always at the max zoom distance the game allows + Invisicam (goes through walls)
     task.spawn(function()
